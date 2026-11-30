@@ -133,7 +133,15 @@ class OptionsDialog(QDialog):
         review_layout = QVBoxLayout(review)
         self.chk_confirm = QCheckBox("Ask before moving each file to the Trash")
         self.chk_confirm.setChecked(settings.confirm_delete)
+        always = ("Deletes that cannot go to the Recycle Bin (network drives, removable\n"
+                  "drives, drives with the bin turned off) are always confirmed.")
+        self.chk_confirm.setToolTip(always)
         review_layout.addWidget(self.chk_confirm)
+        # Two fixed lines, for the same reason as the index location note.
+        note = QLabel(always)
+        note.setProperty("role", "muted")
+        note.setContentsMargins(24, 0, 0, 0)
+        review_layout.addWidget(note)
         layout.addWidget(review)
 
         layout.addWidget(self._build_index_group(settings))

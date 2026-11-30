@@ -1,3 +1,18 @@
+2026.11.29 - Bug fixes / Safety
+
+* Version 1.7.1.
+* Windows: deleting from a drive without a Recycle Bin (network drives including mapped WebDAV, removable drives, drives with "Don't move files to the Recycle Bin" on, or a policy that turns the bin off) used to delete the file permanently while saying "Moved to Trash". The new `fdf/trash.py` finds those folders before anything is deleted. Each file is judged by the folder it is actually in, not the scan folder it was found under, so a drive mounted inside a scanned folder is judged on its own. Results are cached per volume and per folder.
+* Start Scan and Load Index check every folder and, if any has no Recycle Bin, show a "No Recycle Bin" warning listing them, with Scan Anyway / Load Anyway and Cancel. It shows every time, since nothing about the folders is saved. Every Start Scan and Load Index also throws away the cached answers and checks again, so the same data moved to a different kind of drive is noticed. Re-match does not show the warning or re-check.
+* Preview panes show "No Recycle Bin (network drive): deleting is permanent" under the path of such files, and the delete buttons' tooltips say "Permanently delete". Both panes keep the same height so the previews stay aligned.
+* Deleting such a file always asks first, with "Delete Permanently" and Cancel as the default, even with "Ask before moving each file to the Trash" turned off. A note under that option in Scan Options, and its tooltip, say so.
+* Auto-Prune says how many files will be deleted permanently, marks them "[permanent]" in Show Details, renames Yes to Delete, and counts them separately in the summary.
+* The status bar says "Deleted permanently" instead of "Moved to Trash" for those files.
+* README: new Deleting section covering drives without a Recycle Bin, the always-confirm rule, files bigger than the Recycle Bin (deleted permanently, and how to check the limit), Linux's hidden .Trash-<uid> folders on other drives, and macOS network shares.
+* maintenance.md: the always-confirm rule is now listed under things that must not change, plus a section on what to check after upgrading send2trash.
+* Tests for every detection case with the Windows calls replaced, and for the warning, the preview line, both delete paths and the Options note.
+
+Reasons for changes: a delete on a WebDAV drive was permanent with no sign of it. Deletes that cannot be undone should never look like ones that can.
+
 2026.11.22 - UX overhaul / Bug fixes / Privacy
 
 * Version 1.7.0.

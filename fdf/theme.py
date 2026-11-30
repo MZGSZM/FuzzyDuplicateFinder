@@ -262,6 +262,7 @@ QLabel[role="stepper"] {{ color: {t['text']}; font-weight: bold; min-width: 24px
 QLabel[role="panelTitle"] {{ color: {t['text_muted']}; font-weight: bold; }}
 QLabel[role="filename"] {{ color: {t['text']}; font-size: 14px; font-weight: bold; }}
 QLabel[role="path"] {{ color: {t['text_muted']}; font-size: 11px; }}
+QLabel[role="permanent"] {{ color: {t['warning_text']}; font-size: 11px; font-weight: bold; }}
 QLabel[role="details"] {{ color: {t['text']}; font-size: 11px; margin-top: 4px; }}
 QLabel[role="dates"] {{ color: {t['text_faint']}; font-size: 11px; }}
 QLabel[role="resource"] {{ color: {t['text_faint']}; margin-right: 10px; }}

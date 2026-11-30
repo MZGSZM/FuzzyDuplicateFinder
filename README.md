@@ -15,7 +15,7 @@ Fuzzy Duplicate Finder finds exact copies and near-copies of your photos, videos
 - A similarity score for every pair, with an adjustable threshold. Re-match with a new threshold without rescanning.
 - Incremental scans. Each set of folders gets its own saved index, and unchanged files are never re-read. The index can live in the app's data folder, inside the scanned folder (so an encrypted disk's file paths stay on that disk), in a folder you choose, or wherever you say each time.
 - Side-by-side previews that load in the background, including the first lines of text files.
-- Delete A, delete B, delete both or skip, with keyboard shortcuts. Everything goes to the Trash or Recycle Bin.
+- Delete A, delete B, delete both or skip, with keyboard shortcuts. Everything goes to the Trash or Recycle Bin where the drive has one, and the app warns you where it does not (see Deleting).
 - Auto-prune for exact duplicates, keeping the copy in your highest-priority folder, with a full list of what goes and what stays before anything moves.
 - Resource watchdog: pauses the scan when free memory runs low, stops it before the system runs out, and names any file that is hanging a decoder.
 - Filters: skip hidden files, exclude folders by name or pattern, set a minimum size, pick which kinds of files to compare.
@@ -76,7 +76,7 @@ Prerequisites: Python 3.10 or newer, and `ffmpeg` if you want `.m4a`/`.aac`/`.wm
 1. Click **+ Add Folder**, or drag folders onto the window. Add as many as you like.
 2. Click **START SCAN** (F5). It finds files, fingerprints them, then verifies exact duplicates and matches similar ones. The status bar shows progress and an ETA.
 3. Pick a pair on the left. Both files load side by side with size, resolution, duration and dates.
-4. **Delete File A**, **Delete File B**, **Delete Both Files**, or **Skip / Keep Both**. Deleted files go to the Trash, every other pair that mentioned them disappears, and the index forgets them.
+4. **Delete File A**, **Delete File B**, **Delete Both Files**, or **Skip / Keep Both**. Deleted files go to the Trash (see Deleting for where they cannot), every other pair that mentioned them disappears, and the index forgets them.
 
 ### Keyboard
 
@@ -107,7 +107,7 @@ The **Threshold** box sets the lowest score a similar pair needs to be listed. 7
 - Exact matching of every other file type: archives, documents, disk images.
 - Skipping hidden files and folders (on by default), an exclude list (`node_modules`, `.git`, trash folders and similar by default), and a minimum file size. Empty files are always skipped, since every empty file is "identical" to every other.
 - Background CPU priority for scans, the memory watchdog, and how long a file can take before it gets flagged.
-- Whether to confirm before each delete. Turn it off for fast review sessions.
+- Whether to confirm before each delete. Turn it off for fast review sessions. Deletes that cannot go to the Recycle Bin are confirmed anyway (see Deleting).
 - Where indexes are kept. See "The index" below.
 
 ### Theme
@@ -143,6 +143,23 @@ The folder list is not saved between sessions in any setting, so no folder names
 Changing the setting does not move existing indexes. **Index > Load Index...** (Ctrl+O) opens any index by hand, including ones made by version 1.5 and earlier. Old indexes are upgraded in place; their video and audio fingerprints are recomputed on the next scan.
 
 **Index > Delete Saved Index for These Folders** throws the index away, with its scan log. **Index > Rebuild Index From Scratch** throws it away and rescans. **Index > Open Index Folder** opens the folder the current index is in.
+
+### Deleting
+
+Every delete goes through your system's Trash or Recycle Bin, so it can be undone. Some places do not have one, and that is not always obvious. Here is what the app does about each.
+
+**Windows: drives without a Recycle Bin.** Network drives (mapped drives, `\\server\share` paths, WebDAV), removable drives (USB sticks, SD cards), and any drive where the Recycle Bin's "Don't move files to the Recycle Bin" option is on. Windows deletes files there permanently, and without the app checking, it would not tell you. So the app checks every folder when you press Start Scan or load an index:
+
+- If any folder has no Recycle Bin, a **No Recycle Bin** warning lists them before the scan or load starts. It shows every time, since nothing about your folders is saved between sessions.
+- Files in those folders get a red line under their path in the preview: "No Recycle Bin (network drive): deleting is permanent". The delete buttons' tooltips say "Permanently delete" too.
+- Deleting one of those files always asks first, with Cancel as the default, EVEN IF YOU TURNED OFF "ASK BEFORE MOVING EACH FILE TO THE TRASH". That option skips a step you can undo; this one you cannot.
+- Auto-prune's confirmation says how many of its files will be deleted permanently, marks each in Show Details, and its summary counts them separately.
+
+**Windows: files bigger than the Recycle Bin.** Each drive's Recycle Bin has a maximum size. A file bigger than that is deleted permanently, on any drive, and the app cannot reliably tell in advance. If you are clearing out large videos or disk images, check the limit first: right-click the Recycle Bin, choose **Properties**, pick the drive, and look at **Custom size**. Raise it if your files are bigger.
+
+**Linux: other drives keep their own trash.** A file deleted from any drive other than the one your home folder is on (a second disk, a USB drive, a network or WebDAV mount) does not go to your desktop's main Trash. It goes to a hidden `.Trash-1000` folder at the top of that drive (the number is your user ID; `id -u` shows it). Your file manager's Trash may or may not show those files, depending on the desktop. The space is not freed until that folder is emptied, and on a network mount the folder lives on the server. If a drive cannot hold a trash folder, the delete fails with an error and the file stays.
+
+**macOS.** Volumes without a Trash, which includes most network shares, refuse the delete with an error. The file stays where it was.
 
 ### Folder priorities and auto-prune
 

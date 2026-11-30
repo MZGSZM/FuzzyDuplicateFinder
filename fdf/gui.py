@@ -82,6 +82,7 @@ from .paths import (
 from .preview import PreviewSignals, PreviewTask
 from .settings import AppSettings
 from .theme import THEMES, ThemeManager
+from .trash import TrashChecker, short_reason, where_phrase
 from .watchdog import ResourceWatchdog, format_bytes, lower_priority
 
 try:
@@ -498,6 +499,10 @@ class DuplicateFinderApp(QMainWindow):
         self._session_index = {}
         self._results_threshold = None    # threshold the shown results came from
         self._pending_threshold = None
+        # Which folders have no Recycle Bin. Replaced on every Start Scan and
+        # Load Index, so a folder that moved to another kind of drive is seen.
+        self.trash = TrashChecker()
+        self._prune_permanent = set()
         self.worker = None
         self.watchdog = None
         self.prune_worker = None
@@ -831,6 +836,9 @@ class DuplicateFinderApp(QMainWindow):
         lbl_path = set_role(QLabel(""), "path")
         lbl_path.setWordWrap(True)
         lbl_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lbl_permanent = set_role(QLabel(""), "permanent")
+        lbl_permanent.setWordWrap(True)
+        lbl_permanent.hide()
         lbl_details = set_role(QLabel(""), "details")
         lbl_dates = set_role(QLabel(""), "dates")
 
@@ -842,7 +850,7 @@ class DuplicateFinderApp(QMainWindow):
         buttons.addWidget(btn_folder)
         buttons.addStretch()
 
-        for widget in (lbl_filename, lbl_path, lbl_details, lbl_dates):
+        for widget in (lbl_filename, lbl_path, lbl_permanent, lbl_details, lbl_dates):
             meta_layout.addWidget(widget)
         meta_layout.addLayout(buttons)
         layout.addWidget(meta)
@@ -850,7 +858,7 @@ class DuplicateFinderApp(QMainWindow):
         panel = {
             "container": container, "img": lbl_img, "filename": lbl_filename,
             "path": lbl_path, "details": lbl_details, "dates": lbl_dates,
-            "filepath": None,
+            "permanent": lbl_permanent, "filepath": None,
         }
         btn_open.clicked.connect(lambda: panel['filepath'] and open_path(panel['filepath']))
         btn_folder.clicked.connect(
@@ -1042,8 +1050,12 @@ class DuplicateFinderApp(QMainWindow):
                                 "These folders do not exist:\n\n" + "\n".join(missing))
             return
         db_path = self._choose_index()
-        if db_path:
-            self._start_worker(False, db_path)
+        if not db_path:
+            return
+        self.trash = TrashChecker()
+        if not self._confirm_no_recycle_bin(self._roots(), "Scan Anyway"):
+            return
+        self._start_worker(False, db_path)
 
     def rematch(self):
         db = self._db_path()
@@ -1184,6 +1196,26 @@ class DuplicateFinderApp(QMainWindow):
             return None
         return self._ask_index_file(default_index_path(roots), "Index File for These Folders")
 
+    def _confirm_no_recycle_bin(self, folders, proceed_label):
+        """Warn before a scan or load when any folder has no Recycle Bin.
+        True to go ahead. Shown every time: nothing about it is saved, since
+        that would mean storing folder paths in settings."""
+        affected = self.trash.folders_without_bin(folders)
+        if not affected:
+            return True
+        return self._show_no_recycle_bin_dialog(affected, proceed_label)
+
+    def _show_no_recycle_bin_dialog(self, affected, proceed_label):
+        box = QMessageBox(QMessageBox.Icon.Warning, "No Recycle Bin",
+                          "Files deleted from these folders are removed permanently. "
+                          "Windows has no Recycle Bin for them.", parent=self)
+        box.setInformativeText("\n".join(f"{folder}  ({reason})" for folder, reason in affected))
+        proceed = box.addButton(proceed_label, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(proceed)
+        box.exec()
+        return box.clickedButton() is proceed
+
     def load_index(self):
         if self._busy():
             return
@@ -1201,6 +1233,11 @@ class DuplicateFinderApp(QMainWindow):
             index_db.close()
         except Exception as exc:
             QMessageBox.critical(self, "Error", f"Could not open index: {exc}")
+            return
+        # The same data can come back on a different kind of drive.
+        self.trash = TrashChecker()
+        if roots and not self._confirm_no_recycle_bin([r['path'] for r in roots],
+                                                      "Load Anyway"):
             return
         self.loaded_index = db_path
         if roots:
@@ -1418,7 +1455,26 @@ class DuplicateFinderApp(QMainWindow):
         self.lbl_score.setText(score)
         self.load_file_to_panel(self.panel_a, match.file_a, 'A')
         self.load_file_to_panel(self.panel_b, match.file_b, 'B')
+        self._sync_delete_tooltips()
         self._update_actions()
+
+    def _sync_delete_tooltips(self):
+        """Delete button tooltips, and the "No Recycle Bin" preview lines."""
+        perm_a = bool(self.trash.file_reason(self.panel_a['filepath']))
+        perm_b = bool(self.trash.file_reason(self.panel_b['filepath']))
+        for panel in (self.panel_a, self.panel_b):
+            panel['permanent'].setVisible(perm_a or perm_b)
+        self.btn_del_a.setToolTip(("Permanently delete File A" if perm_a
+                                   else "Move File A to the Trash") + " (Alt+A)")
+        self.btn_del_b.setToolTip(("Permanently delete File B" if perm_b
+                                   else "Move File B to the Trash") + " (Alt+B)")
+        if perm_a and perm_b:
+            both = "Permanently delete both files"
+        elif perm_a or perm_b:
+            both = "Delete both files (" + ("A" if perm_a else "B") + " permanently)"
+        else:
+            both = "Move both files to the Trash"
+        self.btn_del_both.setToolTip(both + " (Alt+O)")
 
     def _clear_panels(self):
         self.lbl_score.setText("")
@@ -1431,6 +1487,8 @@ class DuplicateFinderApp(QMainWindow):
             panel['img'].setText("")
             for field in ('filename', 'path', 'details', 'dates'):
                 panel[field].setText("")
+            panel['permanent'].hide()
+        self._sync_delete_tooltips()
 
     def load_file_to_panel(self, panel, filepath, key):
         panel['filepath'] = filepath
@@ -1444,6 +1502,14 @@ class DuplicateFinderApp(QMainWindow):
         img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         panel['filename'].setText(os.path.basename(filepath))
         panel['path'].setText(os.path.dirname(filepath))
+        reason = self.trash.file_reason(filepath)
+        # A no-break space keeps the line's height on the side without a
+        # warning; _sync_delete_tooltips shows both lines or neither, so the
+        # two previews stay the same size.
+        panel['permanent'].setText(
+            f"No Recycle Bin ({short_reason(reason)}): deleting is permanent" if reason
+            else "\u00a0"
+        )
         panel['details'].setText("")
         panel['dates'].setText("")
         longest = max(img.width(), img.height(), 800)
@@ -1520,12 +1586,19 @@ class DuplicateFinderApp(QMainWindow):
                              self.panel_b['filepath'] if 'B' in sides else None) if p]
         if not paths:
             return
-        if self.settings.confirm_delete:
+        recycled, permanent = self.trash.split(paths)
+        # A permanent delete is always confirmed, whatever the setting says:
+        # that setting skips a step that can be undone, and this one cannot.
+        if permanent:
+            if not self._confirm_permanent_delete(recycled, permanent):
+                return
+        elif self.settings.confirm_delete:
             noun = "this file" if len(paths) == 1 else "both files"
             confirm = QMessageBox.question(self, "Move to Trash",
                                            f"Move {noun} to the Trash?\n\n" + "\n".join(paths))
             if confirm != QMessageBox.StandardButton.Yes:
                 return
+        gone = {p for p, _reason in permanent}
         trashed = []
         for path in paths:
             try:
@@ -1535,10 +1608,32 @@ class DuplicateFinderApp(QMainWindow):
             except Exception as exc:
                 QMessageBox.critical(self, "Error", f"Could not move to Trash:\n{path}\n\n{exc}")
         if trashed:
-            names = ", ".join(os.path.basename(p) for p in trashed)
-            self.lbl_status.setText(f"Moved to Trash: {names}")
+            moved = [os.path.basename(p) for p in trashed if p not in gone]
+            deleted = [os.path.basename(p) for p in trashed if p in gone]
+            parts = []
+            if moved:
+                parts.append("Moved to Trash: " + ", ".join(moved))
+            if deleted:
+                parts.append("Deleted permanently: " + ", ".join(deleted))
+            self.lbl_status.setText(". ".join(parts))
             self._purge_paths(trashed)
         self.match_list.setFocus()
+
+    def _confirm_permanent_delete(self, recycled, permanent):
+        lines = ["Delete permanently:"]
+        lines += [f"    {path}  ({reason})" for path, reason in permanent]
+        if recycled:
+            lines += ["", "Move to the Trash:"] + [f"    {path}" for path in recycled]
+        box = QMessageBox(QMessageBox.Icon.Warning, "Delete Permanently",
+                          "There is no Recycle Bin for "
+                          + ("this file" if len(permanent) == 1 else "these files")
+                          + ". Deleting cannot be undone.", parent=self)
+        box.setInformativeText("\n".join(lines))
+        delete = box.addButton("Delete Permanently", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is delete
 
     def _purge_paths(self, paths):
         """Drop every match and group entry that references a removed path, and
@@ -1603,24 +1698,39 @@ class DuplicateFinderApp(QMainWindow):
         if not plan:
             QMessageBox.information(self, "Auto-Prune", "No exact duplicates left to prune.")
             return
+        victims = [v for v, _ in plan]
+        _recycled, permanent = self.trash.split(victims)
+        self._prune_permanent = {p for p, _reason in permanent}
+        groups = len(self.exact_groups)
         box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("Auto-Prune Exact Duplicates")
-        box.setText(f"Move {len(plan):,} duplicate file(s) to the Trash, keeping one copy "
-                    f"from each of {len(self.exact_groups):,} group(s)?")
+        if permanent:
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(f"Delete {len(plan):,} duplicate file(s), keeping one copy from each "
+                        f"of {groups:,} group(s)?\n\n{len(permanent):,} of these "
+                        f"{'is' if len(permanent) == 1 else 'are'} "
+                        f"{where_phrase({r for _p, r in permanent})} and will be deleted "
+                        "permanently.")
+        else:
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(f"Move {len(plan):,} duplicate file(s) to the Trash, keeping one copy "
+                        f"from each of {groups:,} group(s)?")
         box.setInformativeText("Show Details lists every file and the copy that is kept.")
-        detail = "\n".join(f"{victim}\n    kept: {keeper}" for victim, keeper in plan[:5000])
+        mark = self._prune_permanent
+        detail = "\n".join(f"{'[permanent] ' if victim in mark else ''}{victim}\n    kept: {keeper}"
+                           for victim, keeper in plan[:5000])
         if len(plan) > 5000:
             detail += f"\n... and {len(plan) - 5000:,} more"
         box.setDetailedText(detail)
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         box.setDefaultButton(QMessageBox.StandardButton.No)
+        if permanent:
+            box.button(QMessageBox.StandardButton.Yes).setText("Delete")
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
 
-        victims = [v for v, _ in plan]
-        self.prune_dialog = QProgressDialog("Moving duplicates to the Trash...", "Cancel",
-                                            0, len(victims), self)
+        label = "Deleting duplicates..." if permanent else "Moving duplicates to the Trash..."
+        self.prune_dialog = QProgressDialog(label, "Cancel", 0, len(victims), self)
         self.prune_dialog.setWindowTitle("Auto-Prune")
         self.prune_dialog.setWindowModality(Qt.WindowModality.WindowModal)
         self.prune_dialog.setAutoClose(False)
@@ -1638,14 +1748,18 @@ class DuplicateFinderApp(QMainWindow):
     def _on_prune_progress(self, current, total):
         if self.prune_dialog is not None:
             self.prune_dialog.setValue(current)
-            self.prune_dialog.setLabelText(f"Moving to Trash: {current:,} / {total:,}")
+            verb = "Deleting" if self._prune_permanent else "Moving to Trash"
+            self.prune_dialog.setLabelText(f"{verb}: {current:,} / {total:,}")
 
     def _on_prune_finished(self, trashed, failed):
         if self.prune_dialog is not None:
             self.prune_dialog.close()
             self.prune_dialog = None
         self._purge_paths(trashed)
-        message = f"Moved {len(trashed):,} file(s) to the Trash."
+        deleted = sum(1 for p in trashed if p in self._prune_permanent)
+        message = f"Moved {len(trashed) - deleted:,} file(s) to the Trash."
+        if deleted:
+            message += f" Deleted {deleted:,} permanently."
         if failed:
             message += f"\n\n{len(failed):,} could not be moved:\n" + "\n".join(
                 f"{p}: {e}" for p, e in failed[:20]

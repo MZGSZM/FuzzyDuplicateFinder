@@ -324,3 +324,216 @@ def test_unwritable_location_does_not_scan(app, window, lib, monkeypatch):
     assert window.worker is None
     from fdf.paths import index_dir
     assert os.listdir(index_dir()) == []
+
+
+# ---------------------------------------------------------------------------
+# 1.7.1: folders without a Recycle Bin
+# ---------------------------------------------------------------------------
+
+class FakeTrash:
+    """Treats everything under the given folders as a network drive."""
+
+    def __init__(self, *permanent_folders):
+        self.permanent = [os.path.abspath(str(f)) for f in permanent_folders]
+
+    def reason(self, folder):
+        folder = os.path.abspath(str(folder))
+        hit = any(folder == p or folder.startswith(p + os.sep) for p in self.permanent)
+        return "network drive" if hit else None
+
+    def file_reason(self, path):
+        return self.reason(os.path.dirname(path)) if path else None
+
+    def folders_without_bin(self, folders):
+        return [(f, self.reason(f)) for f in folders if self.reason(f)]
+
+    def split(self, paths):
+        permanent = [(p, self.file_reason(p)) for p in paths if self.file_reason(p)]
+        return [p for p in paths if not self.file_reason(p)], permanent
+
+
+@pytest.fixture
+def no_bin_b(monkeypatch, lib):
+    """Folder b of the test library has no Recycle Bin. Returns the list of
+    warnings the window showed."""
+    monkeypatch.setattr(gui, "TrashChecker", lambda: FakeTrash(lib[1]))
+    return []
+
+
+def record_warnings(window, shown, answer=True):
+    def fake(affected, proceed_label):
+        shown.append((affected, proceed_label))
+        return answer
+    window._show_no_recycle_bin_dialog = fake
+
+
+def test_scan_warns_every_time_and_rematch_does_not(app, window, lib, no_bin_b):
+    a, b = lib
+    window.trash = gui.TrashChecker()
+    record_warnings(window, no_bin_b)
+    add_folders(window, a, b)
+    run_scan(app, window)
+    run_scan(app, window)
+    assert len(no_bin_b) == 2
+    assert no_bin_b[0] == ([(str(b), "network drive")], "Scan Anyway")
+    window.spin_threshold.setValue(window.spin_threshold.value() - 5)
+    window.rematch()
+    assert pump(app, lambda: window.worker.isFinished())
+    pump(app, lambda: not window._busy(), timeout=5)
+    assert len(no_bin_b) == 2
+
+
+def test_scan_warning_cancel_stops_the_scan(app, window, lib, no_bin_b):
+    record_warnings(window, no_bin_b, answer=False)
+    add_folders(window, *lib)
+    window.start_scan()
+    assert len(no_bin_b) == 1
+    assert window.worker is None
+
+
+def test_no_warning_when_every_folder_has_a_bin(app, window, lib, monkeypatch):
+    monkeypatch.setattr(gui, "TrashChecker", lambda: FakeTrash())
+    shown = []
+    record_warnings(window, shown)
+    add_folders(window, *lib)
+    run_scan(app, window)
+    assert shown == []
+
+
+def test_load_index_warns(app, window, lib, no_bin_b, monkeypatch):
+    record_warnings(window, no_bin_b)
+    add_folders(window, *lib)
+    run_scan(app, window)
+    db = window.last_db_path
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName",
+                        staticmethod(lambda *a, **k: (db, "")))
+    window.scan_folders = []
+    window._folders_changed()
+
+    record_warnings(window, no_bin_b, answer=False)
+    window.load_index()
+    assert no_bin_b[-1][1] == "Load Anyway"
+    assert window.loaded_index is None and window.scan_folders == []
+
+    record_warnings(window, no_bin_b, answer=True)
+    window.load_index()
+    assert window.loaded_index == db
+    assert pump(app, lambda: window.worker.isFinished())
+    pump(app, lambda: not window._busy(), timeout=5)
+
+
+def test_preview_line_and_tooltips(app, window, lib, no_bin_b):
+    a, b = lib
+    record_warnings(window, no_bin_b)
+    add_folders(window, a, b)
+    run_scan(app, window)
+    for row in range(window.model.rowCount()):
+        match = window.model.match_at(row)
+        if os.path.dirname(match.file_a) != os.path.dirname(match.file_b):
+            window._select_row(row)
+            break
+    panels = {os.path.dirname(window.panel_a['filepath']): ('A', window.panel_a),
+              os.path.dirname(window.panel_b['filepath']): ('B', window.panel_b)}
+    side_b, panel_b = panels[str(b)]
+    _side_a, panel_a = panels[str(a)]
+    assert not panel_b['permanent'].isHidden()
+    assert "network drive" in panel_b['permanent'].text()
+    # The other side keeps an empty line of the same height, so the
+    # previews stay aligned.
+    assert not panel_a['permanent'].isHidden()
+    assert panel_a['permanent'].text().strip() == ""
+    button = window.btn_del_a if side_b == 'A' else window.btn_del_b
+    assert button.toolTip().startswith("Permanently delete")
+    assert "permanently" in window.btn_del_both.toolTip()
+
+
+def test_permanent_delete_always_asks(app, window, lib, no_bin_b, monkeypatch):
+    a, b = lib
+    record_warnings(window, no_bin_b)
+    monkeypatch.setattr(gui, "send2trash", os.remove)
+    window.settings.confirm_delete = False
+    add_folders(window, a, b)
+    run_scan(app, window)
+    asked = []
+
+    def fake_confirm(recycled, permanent):
+        asked.append((recycled, permanent))
+        return answer[0]
+
+    window._confirm_permanent_delete = fake_confirm
+    target = None
+    for row in range(window.model.rowCount()):
+        match = window.model.match_at(row)
+        for side, path in (('A', match.file_a), ('B', match.file_b)):
+            if os.path.dirname(path) == str(b):
+                target = (row, side, path)
+                break
+        if target:
+            break
+    row, side, path = target
+    window._select_row(row)
+
+    answer = [False]
+    window.delete_files((side,))
+    assert asked and os.path.exists(path)
+
+    answer[0] = True
+    window.delete_files((side,))
+    assert not os.path.exists(path)
+    assert "Deleted permanently" in window.lbl_status.text()
+
+
+def test_recycled_delete_respects_the_setting(app, window, lib, monkeypatch):
+    monkeypatch.setattr(gui, "TrashChecker", lambda: FakeTrash())
+    record_warnings(window, [])
+    monkeypatch.setattr(gui, "send2trash", os.remove)
+    window.settings.confirm_delete = False
+    window._confirm_permanent_delete = lambda *a: pytest.fail("must not ask")
+    add_folders(window, *lib)
+    run_scan(app, window)
+    window._select_row(0)
+    victim = window.current_match.file_b
+    window.delete_files(("B",))
+    assert not os.path.exists(victim)
+    assert window.lbl_status.text().startswith("Moved to Trash")
+
+
+def test_auto_prune_counts_permanent_deletes(app, window, lib, no_bin_b, monkeypatch):
+    a, b = lib
+    record_warnings(window, no_bin_b)
+    monkeypatch.setattr(gui, "send2trash", os.remove)
+    add_folders(window, a, b)
+    run_scan(app, window)
+    assert window.exact_groups
+    victims = {v for v, _k in window.select_prune_victims()}
+    expected_permanent = {v for v in victims if os.path.dirname(v) == str(b)}
+    assert expected_permanent
+
+    seen = {}
+
+    def fake_exec(box):
+        seen["text"] = box.text()
+        seen["detail"] = box.detailedText()
+        seen["yes"] = box.button(QMessageBox.StandardButton.Yes).text()
+        return QMessageBox.StandardButton.Yes
+
+    summary = []
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(gui.QMessageBox, "information",
+                        staticmethod(lambda _parent, _title, text: summary.append(text)))
+    window.auto_prune_exact()
+    verb = "is" if len(expected_permanent) == 1 else "are"
+    assert f"{len(expected_permanent):,} of these {verb} on a network drive" in seen["text"]
+    assert seen["detail"].count("[permanent]") == len(expected_permanent)
+    assert seen["yes"] == "Delete"
+    assert pump(app, lambda: bool(summary))
+    assert f"Deleted {len(expected_permanent):,} permanently." in summary[0]
+    assert all(not os.path.exists(v) for v in victims)
+
+
+def test_options_note_about_permanent_deletes(app, window):
+    from fdf.dialogs import OptionsDialog
+    dialog = OptionsDialog(window.settings)
+    texts = [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
+    assert any("always confirmed" in t for t in texts)
+    assert "always confirmed" in dialog.chk_confirm.toolTip()
