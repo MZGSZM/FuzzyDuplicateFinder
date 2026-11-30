@@ -7,9 +7,10 @@
 * Deleting such a file always asks first, with "Delete Permanently" and Cancel as the default, even with "Ask before moving each file to the Trash" turned off. A note under that option in Scan Options, and its tooltip, say so.
 * Auto-Prune says how many files will be deleted permanently, marks them "[permanent]" in Show Details, renames Yes to Delete, and counts them separately in the summary.
 * The status bar says "Deleted permanently" instead of "Moved to Trash" for those files.
+* Windows: deleting right after selecting a pair could fail with "The process cannot access the file because it is being used by another process" ([WinError 32]) while the preview was still loading, since the preview thread has the file open as it reads it. Delete and Auto-Prune now drop queued previews and wait for running ones before deleting. Most likely with large videos and fast keyboard review. Found by the Windows CI run of the new tests.
 * README: new Deleting section covering drives without a Recycle Bin, the always-confirm rule, files bigger than the Recycle Bin (deleted permanently, and how to check the limit), Linux's hidden .Trash-<uid> folders on other drives, and macOS network shares.
 * maintenance.md: the always-confirm rule is now listed under things that must not change, plus a section on what to check after upgrading send2trash.
-* Tests for every detection case with the Windows calls replaced, and for the warning, the preview line, both delete paths and the Options note.
+* Tests for every detection case with the Windows calls replaced, and for the warning, the preview line, both delete paths, the Options note, and no preview running when a delete starts.
 
 Reasons for changes: a delete on a WebDAV drive was permanent with no sign of it. Deletes that cannot be undone should never look like ones that can.
 

@@ -1599,6 +1599,7 @@ class DuplicateFinderApp(QMainWindow):
             if confirm != QMessageBox.StandardButton.Yes:
                 return
         gone = {p for p, _reason in permanent}
+        self._release_previews()
         trashed = []
         for path in paths:
             try:
@@ -1618,6 +1619,18 @@ class DuplicateFinderApp(QMainWindow):
             self.lbl_status.setText(". ".join(parts))
             self._purge_paths(trashed)
         self.match_list.setFocus()
+
+    def _release_previews(self, timeout_ms=5000):
+        """
+        Let preview loading finish before deleting. A preview task keeps its
+        file open while it reads it, and Windows refuses to delete an open
+        file ([WinError 32]), so pressing Delete right after selecting a pair
+        could fail. Queued previews are dropped, running ones are waited for;
+        the panes reload for whatever is selected next anyway.
+        """
+        self.preview_pool.clear()
+        if not self.preview_pool.waitForDone(timeout_ms):
+            log.warning("A preview was still loading after %d ms", timeout_ms)
 
     def _confirm_permanent_delete(self, recycled, permanent):
         lines = ["Delete permanently:"]
@@ -1729,6 +1742,7 @@ class DuplicateFinderApp(QMainWindow):
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
 
+        self._release_previews()
         label = "Deleting duplicates..." if permanent else "Moving duplicates to the Trash..."
         self.prune_dialog = QProgressDialog(label, "Cancel", 0, len(victims), self)
         self.prune_dialog.setWindowTitle("Auto-Prune")

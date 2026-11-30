@@ -537,3 +537,39 @@ def test_options_note_about_permanent_deletes(app, window):
     texts = [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
     assert any("always confirmed" in t for t in texts)
     assert "always confirmed" in dialog.chk_confirm.toolTip()
+
+
+def test_previews_are_finished_before_deleting(app, window, lib, monkeypatch):
+    """Windows cannot delete a file a preview thread still has open, so no
+    preview may be running when a delete or a prune starts."""
+    monkeypatch.setattr(gui, "TrashChecker", lambda: FakeTrash())
+    record_warnings(window, [])
+    add_folders(window, *lib)
+    run_scan(app, window)
+
+    # Slow previews make the race happen every time instead of now and then.
+    import time
+
+    from fdf import preview
+    real_run = preview.PreviewTask.run
+
+    def slow_run(task):
+        time.sleep(0.5)
+        real_run(task)
+
+    monkeypatch.setattr(preview.PreviewTask, "run", slow_run)
+
+    busy_at_delete = []
+
+    def checking_remove(path):
+        busy_at_delete.append(window.preview_pool.activeThreadCount())
+        os.remove(path)
+
+    monkeypatch.setattr(gui, "send2trash", checking_remove)
+    # Row 0 is already selected after a scan; selecting another row starts
+    # fresh preview loads and does not wait for them.
+    assert window.model.rowCount() > 1
+    window._select_row(1)
+    assert window.preview_pool.activeThreadCount() > 0
+    window.delete_files(("B",))
+    assert busy_at_delete == [0]
