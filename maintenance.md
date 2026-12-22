@@ -27,7 +27,7 @@ If tests fail, look at what upgraded (`pip list --outdated` in your normal envir
 - **OpenCV** changes how many frames it reports for some containers. `test_video_hash_survives_rescale` covers the seeking path.
 - **Pillow** changes which optional image formats it registers. `fdf/exts.py` only enables `.avif`/`.heic`/`.jxl` when Pillow says it can open them.
 
-If a fix is not quick, raise the minimum in `requirements.txt` to the last version that works and note it in `changes.md`. Never pin with `==`.
+If a fix is not quick, raise the minimum in `requirements.txt` to the last version that works and note it in `CHANGELOG.md`. Never pin with `==`.
 
 ## 2. Check the CI runs
 
@@ -64,7 +64,7 @@ pip download --no-deps --only-binary=:all: --python-version 3.15 numba -d /tmp/w
 
 The release workflow only runs on a tag, so after any of the changes above, prove it still builds before you need it:
 
-1. Make a throwaway pre-release on the Releases page, tagged with the version already in `fdf/_version.py` plus a test suffix (like `v1.7.2-test1` while it says 1.7.2), ticking **Set as a pre-release**. The workflow refuses a tag that does not match `fdf/_version.py` and a `changes.md` entry, so `v0.0.0-test` no longer works.
+1. Make a throwaway pre-release on the Releases page, tagged with the version already in `fdf/_version.py` plus a test suffix (like `v1.7.2-test1` while it says 1.7.2), ticking **Set as a pre-release**. The workflow refuses a tag that does not match `fdf/_version.py` and a `CHANGELOG.md` entry, so `v0.0.0-test` no longer works.
 2. Run **Build and release** on that tag (see "Making a release" in the README).
 3. Download the AppImage and check it starts. Ideally do the same with the Windows EXE and macOS zip.
 4. Delete the test release and its tag afterwards (Releases page, then Tags).
@@ -112,4 +112,12 @@ shellcheck .github/scripts/*.sh packaging/appimage/AppRun tools/*.sh
 
 ## 13. Record what you did
 
-Add an entry to `changes.md` for anything you changed, even if it is only dependency minimums or a workflow bump, so the next release summary picks it up.
+Add what you changed to `CHANGELOG.md`, even if it is only dependency minimums, so the next release notes pick it up:
+
+- Work that is not going out yet goes under `## [Unreleased]`. For a release, give it its own `## [X.Y.Z] - YYYY-MM-DD` heading below that, newest version first.
+- Use only these sections, and leave out empty ones: Added, Changed, Deprecated, Removed, Fixed, Security.
+- Write for the people using the app, with the reason in the entry itself. Always list deprecations and removals, and start breaking changes with "Breaking:".
+- Add the version's compare link at the bottom and point the Unreleased link at the new tag.
+- Mark a pulled release: `## [X.Y.Z] - YYYY-MM-DD [YANKED]`.
+
+`tests/test_changelog.py` checks the format, so CI says so if something is off.

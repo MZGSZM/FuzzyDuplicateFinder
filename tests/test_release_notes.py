@@ -38,9 +38,10 @@ def repo(tmp_path):
     commit(repo, "b.py", "Add the thing")
     commit(repo, "a.py", "Fix the crash on start", "y")
     commit(repo, "c.py", "Add files via upload")
-    commit(repo, "changes.md", "Write changelog",
-           "2026.11.20 - Backend overhaul\n\n* Version 1.1.0.\n* Did stuff\n\n"
-           "Reasons for changes: because\n\n2026.01.01 - Old\n\n* old\n")
+    commit(repo, "CHANGELOG.md", "Write changelog",
+           "# Changelog\n\n## [Unreleased]\n\n## [1.1.0] - 2026-11-20\n\n### Added\n\n"
+           "- Did stuff\n\n## [1.0.0] - 2026-01-01\n\n### Added\n\n- Old thing\n\n"
+           "[1.1.0]: https://example.com/1.1.0\n")
     git(repo, "tag", "v1.1.0")
     return repo
 
@@ -55,7 +56,8 @@ def test_generate_sections(repo):
     notes = run(repo, "generate", "v1.1.0", "https://example.com/r")
     assert notes.startswith("<!-- auto-changelog:start -->")
     assert "## Changes since v1.0.0" in notes
-    assert "2026.11.20 - Backend overhaul" in notes and "2026.01.01" not in notes
+    assert "### Added\n\n- Did stuff" in notes
+    assert "Old thing" not in notes and "[1.1.0]" not in notes
     assert "**Added**" in notes and "- Add the thing" in notes
     assert "**Fixed**" in notes and "- Fix the crash on start" in notes
     assert "Add files via upload" not in notes          # web uploader noise
@@ -90,9 +92,11 @@ def test_merge_replaces_previous_block(repo, tmp_path):
 @pytest.fixture
 def rc_repo(repo):
     """v1.1.0, then two candidates and the final release of 1.2.0."""
-    commit(repo, "changes.md", "Start 1.2.0",
-           "2026.12.01 - Bug fixes\n\n* Version 1.2.0.\n* First fix\n\n"
-           "2026.11.20 - Backend overhaul\n\n* Version 1.1.0.\n* Did stuff\n")
+    commit(repo, "CHANGELOG.md", "Start 1.2.0",
+           "# Changelog\n\n## [Unreleased]\n\n- Not yet\n\n"
+           "## [1.2.0] - 2026-12-01\n\n### Fixed\n\n- First fix\n\n"
+           "## 1.1.0 - 2026-11-20 [YANKED]\n\n### Added\n\n- Did stuff\n\n"
+           "## [1.0.0]\n\n- No date\n\n[1.2.0]: https://example.com/1.2.0\n")
     git(repo, "tag", "v1.2.0-rc1")
     commit(repo, "d.py", "Fix the second thing")
     git(repo, "tag", "v1.2.0-rc2")
@@ -105,7 +109,7 @@ def test_prerelease_notes(rc_repo):
     notes = run(rc_repo, "generate", "v1.2.0-rc1", "https://example.com/r")
     assert "**Pre-release** of Fuzzy Duplicate Finder 1.2.0" in notes
     assert "## Changes since v1.1.0" in notes
-    assert "* First fix" in notes and "Did stuff" not in notes
+    assert "- First fix" in notes and "Did stuff" not in notes and "Not yet" not in notes
     assert "https://example.com/r/compare/v1.1.0...v1.2.0-rc1" in notes
 
 
@@ -126,9 +130,10 @@ def test_final_release_skips_candidates(rc_repo):
 
 
 def test_entry_by_version(rc_repo):
-    entry = run(rc_repo, "entry", "1.1.0", "v1.2.0")
-    assert entry.startswith("2026.11.20 - Backend overhaul")
-    assert "First fix" not in entry
+    # No brackets and a [YANKED] mark are both fine, the link list is left out.
+    assert run(rc_repo, "entry", "1.1.0", "v1.2.0") == "### Added\n\n- Did stuff\n"
+    assert run(rc_repo, "entry", "1.2.0") == "### Fixed\n\n- First fix\n"
+    assert run(rc_repo, "entry", "1.0.0") == ""          # a release needs a date
     assert run(rc_repo, "entry", "9.9.9").strip() == ""
 
 

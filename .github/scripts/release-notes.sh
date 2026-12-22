@@ -4,14 +4,14 @@
 #   release-notes.sh generate TAG [REPO_URL]    print notes for TAG
 #   release-notes.sh merge EXISTING NOTES       print EXISTING with its old
 #                                               generated block replaced by NOTES
-#   release-notes.sh entry VERSION [REF]        print the changes.md entry for
+#   release-notes.sh entry VERSION [REF]        print the CHANGELOG.md entry for
 #                                               VERSION (at REF, default HEAD)
 #   release-notes.sh previous TAG               print the tag the notes compare
 #                                               against, if any
 #
 # Tags are vX.Y.Z (or X.Y.Z) for a release and vX.Y.Z-rc1 (any -suffix) for a
-# pre-release of X.Y.Z. A pre-release takes its summary from the X.Y.Z entry in
-# changes.md and gets a line saying it is a pre-release. A final release
+# pre-release of X.Y.Z. A pre-release takes its notes from the X.Y.Z entry in
+# CHANGELOG.md and gets a line saying it is a pre-release. A final release
 # compares against the previous final release, skipping its candidates; a
 # pre-release compares against whatever tag came right before it.
 #
@@ -70,7 +70,7 @@ is_noise() {
 # "v1.7.2-rc1" -> "1.7.2-rc1 1.7.2 true". Fails on anything else.
 parse_tag() {
     local full="${1#v}" base
-    printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
+    [[ $full =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
         die "$1 is not a version tag: use v1.7.2, or v1.7.2-rc1 for a pre-release"
     base=${full%%-*}
     if [ "$full" = "$base" ]; then
@@ -80,23 +80,24 @@ parse_tag() {
     fi
 }
 
-# The changes.md entry (at REF) whose bullets include "* Version VERSION.":
-# from its "YYYY.MM.DD" heading up to the next heading. Empty if there is none.
-changes_entry() {
+# The body of VERSION's section in CHANGELOG.md (at REF): everything after its
+# "## [VERSION] - YYYY-MM-DD" heading up to the next version or the link list.
+# The brackets are optional and [YANKED] may follow the date. Empty if the
+# version is not there, has no date, or has nothing under it.
+changelog_entry() {
     local version="$1" ref="${2:-HEAD}"
-    git show "$ref:changes.md" 2>/dev/null | awk -v ver="$version" '
-        function flush() {
-            if (found) { printf "%s", buf; done = 1 }
-            buf = ""; found = 0
+    git show "$ref:CHANGELOG.md" 2>/dev/null | awk -v ver="$version" '
+        { sub(/\r$/, "") }
+        /^## / || /^\[[^]]+\]: / {
+            if (found) exit
+            name = $2
+            gsub(/^\[|\]$/, "", name)
+            found = ($1 == "##" && name == ver && $3 == "-" &&
+                     $4 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)
+            next
         }
-        /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]/ { flush(); if (done) exit }
-        {
-            buf = buf $0 "\n"
-            line = $0
-            sub(/[ \t\r]+$/, "", line)
-            if (line == "* Version " ver "." || line == "* Version " ver) found = 1
-        }
-        END { if (!done) flush() }
+        found && NF { for (; blank > 0; blank--) print ""; print; seen = 1; next }
+        found && seen { blank++ }
     ' || true
 }
 
@@ -138,9 +139,9 @@ generate() {
     fi
 
     local entry
-    entry=$(changes_entry "$base" "$tag")
+    entry=$(changelog_entry "$base" "$tag")
     if [ -n "$entry" ]; then
-        printf '### Summary\n\n%s\n\n' "$entry"
+        printf '%s\n\n' "$entry"
     fi
 
     local tmp
@@ -242,7 +243,7 @@ main() {
             ;;
         entry)
             [ "$#" -ge 2 ] || die "usage: $0 entry VERSION [REF]"
-            changes_entry "$2" "${3:-HEAD}"
+            changelog_entry "$2" "${3:-HEAD}"
             ;;
         previous)
             [ "$#" -eq 2 ] || die "usage: $0 previous TAG"

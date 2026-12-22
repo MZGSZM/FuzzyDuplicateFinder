@@ -272,7 +272,7 @@ To build locally: `pyinstaller --noconfirm FuzzyDuplicateFinder.spec`. On Linux,
 
 Releases are built by GitHub Actions from a tag you create first. Nothing builds on a push or a tag push.
 
-1. Bump `VERSION` in `fdf/_version.py` and add an entry to `changes.md` with a `* Version 1.7.2.` line in it, then commit. The workflow checks both against the tag, and that entry becomes the release summary.
+1. Bump `VERSION` in `fdf/_version.py` and add a `## [1.7.2] - YYYY-MM-DD` entry to `CHANGELOG.md`, under Unreleased, with its link at the bottom of the file, then commit. The workflow checks both against the tag, and that entry becomes the release notes. The file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 2. On GitHub, go to **Releases** and click **Draft a new release**.
 3. Under **Choose a tag**, type the new tag, like `v1.7.0`, and pick **Create new tag on publish**.
 4. Write a title and any notes you want, then **Publish release**.
@@ -280,16 +280,16 @@ Releases are built by GitHub Actions from a tag you create first. Nothing builds
 6. Click **Run workflow**, pick the tag you just made under **Use workflow from** (switch to the Tags tab in that menu) or type it in the **Release tag** box, and click **Run workflow**.
 7. Wait for it to finish. It runs the full test suite, builds the Linux AppImage, Windows EXE and macOS zip from that tag, and attaches them plus `SHA256SUMS.txt` to the release.
 
-It also adds a generated "Changes since" section to the release notes: your `changes.md` entry, the commits since the previous tag grouped into Added, Changed, Fixed and Removed, merged pull requests, and the list of files touched. Your own notes above it are kept. Running the workflow again on the same tag replaces the files and the generated section; it does not duplicate them.
+It also adds a generated "Changes since" section to the release notes: your `CHANGELOG.md` entry, the commits since the previous tag grouped into Added, Changed, Fixed and Removed, merged pull requests, and the list of files touched. Your own notes above it are kept. Running the workflow again on the same tag replaces the files and the generated section; it does not duplicate them.
 
-If you run it on a branch with no tag given, on a tag with no release yet, or on a tag that does not match `fdf/_version.py` and `changes.md`, it stops right away and says which.
+If you run it on a branch with no tag given, on a tag with no release yet, or on a tag that does not match `fdf/_version.py` and `CHANGELOG.md`, it stops right away and says which.
 
 ### Pre-releases for testing
 
 To test a build before releasing it, tag a release candidate: `v1.7.2-rc1` (any `-suffix` works, like `-rc2` or `-beta.1`), and tick **Set as a pre-release** when publishing it. Then run the workflow the same way.
 
-- `fdf/_version.py` and `changes.md` keep saying 1.7.2. The builds get the full version stamped in, so the app's About box, the file names and the Windows version resource say 1.7.2-rc1.
-- The notes start with a line saying it is a pre-release, and take their summary from the 1.7.2 entry in `changes.md` as it stands. Keep editing that one entry as fixes land rather than adding one per candidate, and update its date when the final release goes out.
+- `fdf/_version.py` and `CHANGELOG.md` keep saying 1.7.2. The builds get the full version stamped in, so the app's About box, the file names and the Windows version resource say 1.7.2-rc1.
+- The notes start with a line saying it is a pre-release, and come from the 1.7.2 entry in `CHANGELOG.md` as it stands. Keep editing that one entry as fixes land rather than adding one per candidate, and update its date when the final release goes out.
 - The first candidate's notes compare against the last release, and each later candidate against the one before it. The final `v1.7.2` (without the pre-release box) compares against the last final release and skips the candidates, so its notes cover everything in 1.7.2.
 - The pre-release box has to match the tag: the workflow stops if a `-rc` tag's release is not marked as a pre-release, or a final tag's release is.
 - GitHub's "latest release" link skips pre-releases, so the download links in this README keep pointing at the last final release.
@@ -333,7 +333,7 @@ FuzzyDuplicateFinder/
 ├── FuzzyDuplicateFinder.spec     PyInstaller build
 ├── README.md
 ├── maintenance.md
-└── changes.md
+└── CHANGELOG.md
 ```
 
 The icon SVGs in `assets/` are the source of truth. After editing one, regenerate the PNG, ICO and ICNS files with `pip install cairosvg Pillow` and `python tools/build_icons.py`.
