@@ -39,7 +39,7 @@ def repo(tmp_path):
     commit(repo, "a.py", "Fix the crash on start", "y")
     commit(repo, "c.py", "Add files via upload")
     commit(repo, "changes.md", "Write changelog",
-           "2026.11.20 - Backend overhaul\n\n* Did stuff\n\n"
+           "2026.11.20 - Backend overhaul\n\n* Version 1.1.0.\n* Did stuff\n\n"
            "Reasons for changes: because\n\n2026.01.01 - Old\n\n* old\n")
     git(repo, "tag", "v1.1.0")
     return repo
@@ -85,3 +85,56 @@ def test_merge_replaces_previous_block(repo, tmp_path):
     merged = run(repo, "merge", str(existing), str(fresh))
     assert merged.count("auto-changelog:start") == 1
     assert "Hand written." in merged and "new" in merged and "old" not in merged
+
+
+@pytest.fixture
+def rc_repo(repo):
+    """v1.1.0, then two candidates and the final release of 1.2.0."""
+    commit(repo, "changes.md", "Start 1.2.0",
+           "2026.12.01 - Bug fixes\n\n* Version 1.2.0.\n* First fix\n\n"
+           "2026.11.20 - Backend overhaul\n\n* Version 1.1.0.\n* Did stuff\n")
+    git(repo, "tag", "v1.2.0-rc1")
+    commit(repo, "d.py", "Fix the second thing")
+    git(repo, "tag", "v1.2.0-rc2")
+    commit(repo, "e.py", "Fix the last thing")
+    git(repo, "tag", "v1.2.0")
+    return repo
+
+
+def test_prerelease_notes(rc_repo):
+    notes = run(rc_repo, "generate", "v1.2.0-rc1", "https://example.com/r")
+    assert "**Pre-release** of Fuzzy Duplicate Finder 1.2.0" in notes
+    assert "## Changes since v1.1.0" in notes
+    assert "* First fix" in notes and "Did stuff" not in notes
+    assert "https://example.com/r/compare/v1.1.0...v1.2.0-rc1" in notes
+
+
+def test_second_candidate_compares_against_the_first(rc_repo):
+    notes = run(rc_repo, "generate", "v1.2.0-rc2", "https://example.com/r")
+    assert "## Changes since v1.2.0-rc1" in notes
+    assert "- Fix the second thing" in notes and "Start 1.2.0" not in notes
+
+
+def test_final_release_skips_candidates(rc_repo):
+    notes = run(rc_repo, "generate", "v1.2.0", "https://example.com/r")
+    assert "Pre-release" not in notes
+    assert "## Changes since v1.1.0" in notes
+    for subject in ("Start 1.2.0", "Fix the second thing", "Fix the last thing"):
+        assert subject in notes
+    assert run(rc_repo, "previous", "v1.2.0").strip() == "v1.1.0"
+    assert run(rc_repo, "previous", "v1.2.0-rc2").strip() == "v1.2.0-rc1"
+
+
+def test_entry_by_version(rc_repo):
+    entry = run(rc_repo, "entry", "1.1.0", "v1.2.0")
+    assert entry.startswith("2026.11.20 - Backend overhaul")
+    assert "First fix" not in entry
+    assert run(rc_repo, "entry", "9.9.9").strip() == ""
+
+
+def test_bad_tag_fails(rc_repo):
+    git(rc_repo, "tag", "nightly")
+    result = subprocess.run(["bash", SCRIPT, "generate", "nightly"], cwd=rc_repo,
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "not a version tag" in result.stderr

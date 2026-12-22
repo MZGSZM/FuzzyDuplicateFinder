@@ -2,6 +2,7 @@
 Headless mode.
 
     FuzzyDuplicateFinder scan ~/Pictures /mnt/backup/Pictures --csv dupes.csv
+    FuzzyDuplicateFinder diagnose X:\\photos --probe
 
 Follows the GUI's Index Location setting, so a CLI scan makes the next GUI scan
 of the same folders incremental and vice versa. --db, --index-appdata,
@@ -22,7 +23,7 @@ from .exts import KINDS
 from .matcher import DEFAULT_MAX_PAIRS, DEFAULT_THRESHOLD
 from .scanner import DEFAULT_EXCLUDES, ScanOptions
 
-COMMANDS = ('scan',)
+COMMANDS = ('scan', 'diagnose')
 
 _PHASES = {
     'walk': "Finding files",
@@ -81,6 +82,20 @@ def build_parser():
     scan.add_argument('--low-priority', action='store_true', help="run at background CPU priority")
     scan.add_argument('-q', '--quiet', action='store_true', help="no progress output")
     scan.add_argument('-v', '--verbose', action='store_true', help="debug logging")
+    diag = sub.add_parser(
+        'diagnose',
+        help="write a report of how Windows treats these folders (Recycle Bin, drive type)",
+        description="Writes a report of what the app sees for each folder: drive type, file "
+                    "system, Recycle Bin settings, and its own verdict. The report goes to the "
+                    "app's log folder (or --out) and opens when done, since the Windows build "
+                    "has no console.",
+    )
+    diag.add_argument('folders', nargs='+', help="folders to check")
+    diag.add_argument('--probe', action='store_true',
+                      help="also delete a small test file in each folder the way the app "
+                           "deletes, and report whether it reached the Recycle Bin")
+    diag.add_argument('--out', metavar='FILE', help="write the report here")
+    diag.add_argument('--no-open', action='store_true', help="do not open the report")
     return parser
 
 
@@ -307,4 +322,95 @@ def main(argv=None):
     )
     if args.command == 'scan':
         return run_scan(args)
+    if args.command == 'diagnose':
+        return run_diagnose(args)
     return 2
+
+
+PROBE_TEXT = ("Fuzzy Duplicate Finder Recycle Bin test file. If you find this in the "
+              "Recycle Bin or on a drive, it is safe to delete.\n")
+
+
+def probe_recycle_bin(folder, delete=None):
+    """
+    Delete a small new file in `folder` the way the app deletes (send2trash,
+    in a COM apartment) and report what happened. Returns a dict of facts and
+    a "verdict". The file is left wherever Windows put it.
+    """
+    import uuid
+
+    from . import trash
+
+    delete = delete or __import__('send2trash').send2trash
+    path = os.path.join(folder, f"fdf-recycle-probe-{uuid.uuid4().hex[:8]}.txt")
+    out = {"probe file": path}
+    try:
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(PROBE_TEXT)
+    except OSError as exc:
+        out["verdict"] = f"could not create the test file: {exc}"
+        return out
+    facts_before = trash.volume_facts(folder) if trash.is_windows() else {}
+    before = facts_before.get("SHQueryRecycleBin (items, bytes)")
+    try:
+        with trash.com_apartment():
+            delete(path)
+    except Exception as exc:
+        out["verdict"] = f"the delete failed: {exc}"
+        return out
+    out["file still there"] = os.path.lexists(path)
+    after = trash.volume_facts(folder).get("SHQueryRecycleBin (items, bytes)") \
+        if trash.is_windows() else None
+    out["Recycle Bin before"] = before
+    out["Recycle Bin after"] = after
+    if out["file still there"]:
+        out["verdict"] = "the file is still there: nothing was deleted"
+    elif not trash.is_windows():
+        out["verdict"] = ("gone: send2trash moved it to the Trash (on a drive other than "
+                          "your home folder's, that is a hidden .Trash-<uid> folder there)")
+    elif isinstance(before, tuple) and isinstance(after, tuple) and after[0] > before[0]:
+        out["verdict"] = "went to the Recycle Bin (its item count went up)"
+    elif isinstance(before, tuple) and isinstance(after, tuple):
+        out["verdict"] = ("probably deleted permanently (gone, and the Recycle Bin's item "
+                          "count did not change)")
+    else:
+        out["verdict"] = ("gone, but Windows would not report this drive's Recycle Bin, so "
+                          "it was most likely deleted permanently")
+    return out
+
+
+def run_diagnose(args):
+    from . import trash, winfacts
+    from .paths import log_dir
+
+    lines = [f"{APP_NAME} {VERSION} diagnose, {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+    facts = winfacts.startup_facts()
+    if facts:
+        lines.append(f"Process: {facts}")
+    if not trash.is_windows():
+        lines.append("Not Windows: every folder counts as having a Trash, see the README.")
+    for folder in args.folders:
+        lines += ["", f"== {folder}"]
+        if not os.path.isdir(folder):
+            lines.append("  not a folder")
+            continue
+        if trash.is_windows():
+            for key, value in trash.volume_facts(folder).items():
+                lines.append(f"  {key}: {value}")
+        if args.probe:
+            lines.append("  -- probe")
+            for key, value in probe_recycle_bin(folder).items():
+                lines.append(f"  {key}: {value}")
+    report = "\n".join(lines) + "\n"
+
+    out = args.out or os.path.join(log_dir(), f"diagnose-{time.strftime('%Y%m%d-%H%M%S')}.txt")
+    with open(out, 'w', encoding='utf-8') as handle:
+        handle.write(report)
+    sys.stdout.write(report)
+    print(f"Report written to {out}", file=sys.stderr)
+    if sys.platform == "win32" and not args.no_open:
+        try:
+            os.startfile(out)   # opens the report in the default editor
+        except OSError:
+            pass
+    return 0

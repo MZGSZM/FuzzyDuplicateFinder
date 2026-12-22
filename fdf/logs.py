@@ -10,17 +10,27 @@ complete log, it is just stored with the data it describes.
 
 from __future__ import annotations
 
+import faulthandler
+import glob
 import logging
 import logging.handlers
 import os
+import platform
+import sys
+import threading
+import time
 from contextlib import contextmanager
 
 from .paths import log_dir, scan_log_path
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 APP_LOG_NAME = "fuzzy-duplicate-finder.log"
+CRASH_LOG_NAME = "crash.log"
+CRASH_LOGS_KEPT = 5
 MAX_BYTES = 1_000_000
 BACKUPS = 2
+
+crash_log = logging.getLogger("fdf.crash")
 
 # Every logger that can write a file path during a scan or re-match. Child
 # loggers follow their parent.
@@ -104,3 +114,140 @@ def scan_log_folder(db_path):
     if path and os.path.isdir(os.path.dirname(path)):
         return os.path.dirname(path)
     return None
+
+
+# -----------------------------------------------------------------------------
+# Crashes
+# -----------------------------------------------------------------------------
+
+_crash_file = None
+
+
+def _keep_previous_crash_logs(folder):
+    """A crash.log with something in it is from the last crash: rename it to
+    crash-<time>.log so the next start does not wipe it, and keep the newest
+    few."""
+    current = os.path.join(folder, CRASH_LOG_NAME)
+    try:
+        if os.path.getsize(current) > 0:
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(os.path.getmtime(current)))
+            os.replace(current, os.path.join(folder, f"crash-{stamp}.log"))
+    except OSError:
+        pass
+    old = sorted(glob.glob(os.path.join(folder, "crash-*.log")))
+    for path in old[:-CRASH_LOGS_KEPT]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def install_crash_handlers(folder=None):
+    """
+    Make every kind of crash leave something behind:
+
+    - a native crash (access violation, abort inside Qt or a C library) writes
+      the Python stack of every thread to crash.log through faulthandler;
+    - an uncaught Python exception, in the main thread, a slot or a worker
+      thread, goes to the app log with its traceback.
+
+    Replacing sys.excepthook matters beyond logging: with the default hook,
+    PyQt6 aborts the whole process on an exception in a slot. With this one
+    the app logs it and keeps running. Returns the crash.log path, or None if
+    the log folder cannot be written.
+    """
+    global _crash_file
+    folder = folder or log_dir()
+    path = os.path.join(folder, CRASH_LOG_NAME)
+    if _crash_file is None:
+        try:
+            _keep_previous_crash_logs(folder)
+            # Stays open for the life of the process: faulthandler writes to
+            # it from a signal handler, when nothing can be opened any more.
+            _crash_file = open(path, "w", encoding="utf-8")  # noqa: SIM115
+            faulthandler.enable(file=_crash_file, all_threads=True)
+        except OSError:
+            _crash_file = None
+            path = None
+
+    previous = sys.excepthook
+
+    def hook(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            previous(exc_type, exc, tb)
+            return
+        crash_log.critical("Uncaught exception", exc_info=(exc_type, exc, tb))
+        for handler in logging.getLogger().handlers:
+            try:
+                handler.flush()
+            except Exception:
+                pass
+        if _on_uncaught is not None:
+            try:
+                _on_uncaught(exc_type, exc)
+            except Exception:
+                crash_log.exception("The error dialog failed")
+
+    def thread_hook(args):
+        if args.exc_type is SystemExit:
+            return
+        crash_log.critical("Uncaught exception in thread %s",
+                           args.thread.name if args.thread else "?",
+                           exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+    sys.excepthook = hook
+    threading.excepthook = thread_hook
+    return path
+
+
+_on_uncaught = None
+
+
+def on_uncaught_exception(callback):
+    """The GUI's way to show a dialog after an uncaught exception is logged.
+    callback(exc_type, exc) runs on whichever thread raised it."""
+    global _on_uncaught
+    _on_uncaught = callback
+
+
+def install_qt_message_handler():
+    """Qt's own warnings and errors (failed image plugins, painter misuse, a
+    qFatal just before an abort) into the app log instead of a console that
+    the Windows build does not have."""
+    from PyQt6.QtCore import QtMsgType, qInstallMessageHandler
+
+    qt_log = logging.getLogger("fdf.qt")
+    levels = {
+        QtMsgType.QtDebugMsg: logging.DEBUG,
+        QtMsgType.QtInfoMsg: logging.INFO,
+        QtMsgType.QtWarningMsg: logging.WARNING,
+        QtMsgType.QtCriticalMsg: logging.ERROR,
+        QtMsgType.QtFatalMsg: logging.CRITICAL,
+    }
+
+    def handler(kind, context, message):
+        level = levels.get(kind, logging.WARNING)
+        # Noise from the offscreen platform the tests use.
+        if "propagateSizeHints" in message:
+            return
+        where = f" ({context.file}:{context.line})" if context.file else ""
+        qt_log.log(level, "%s%s", message, where)
+        if kind == QtMsgType.QtFatalMsg:
+            for h in logging.getLogger().handlers:
+                try:
+                    h.flush()
+                except Exception:
+                    pass
+
+    qInstallMessageHandler(handler)
+
+
+def log_startup(version):
+    """One line per start, so an empty log means "never started", not "nothing
+    went wrong"."""
+    frozen = getattr(sys, "frozen", False)
+    logging.getLogger("fdf").info(
+        "Starting %s on %s (%s), Python %s, %s",
+        version, platform.platform(), platform.machine(), platform.python_version(),
+        f"frozen exe at {sys.executable}" if frozen else "from source",
+    )
