@@ -182,6 +182,15 @@ jobs:
               [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
               $bmp.Save((Join-Path $env:RUNNER_TEMP "screen-$name.png"))
               "screenshot $name ${bounds}"
+              # The taskbar strip, as base64 in the log: artifact downloads are
+              # not reachable from where these results are read.
+              $h = 64
+              $strip = $bmp.Clone((New-Object System.Drawing.Rectangle 0, ($bounds.Height - $h), $bounds.Width, $h), $bmp.PixelFormat)
+              $ms = New-Object System.IO.MemoryStream
+              $strip.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+              "TASKBAR-$name-BEGIN"
+              [Convert]::ToBase64String($ms.ToArray()) -split '(.{1,1000})' | Where-Object { $_ } | ForEach-Object { "B64 $_" }
+              "TASKBAR-$name-END"
             } catch { "screenshot $name failed: $_" }
             Get-Process | Where-Object { $_.Path -eq $path } | Stop-Process -Force
             Start-Sleep -Seconds 2
