@@ -1,8 +1,8 @@
 name: Build and release
 
 # Release flow:
-#   1. Bump VERSION in fdf/_version.py and add the changes.md entry (with its
-#      "* Version X.Y.Z." line), then push.
+#   1. Bump VERSION in fdf/_version.py and add the CHANGELOG.md entry
+#      (## [X.Y.Z] - YYYY-MM-DD), then push.
 #   2. Releases > Draft a new release > create a new tag (e.g. v1.7.2) > Publish.
 #   3. Actions > Build and release > Run workflow > pick that tag under
 #      "Use workflow from" (or type it in the box) > Run workflow.
@@ -12,7 +12,7 @@ name: Build and release
 #
 # Tags: v1.7.2 (or 1.7.2) for a release. v1.7.2-rc1 (any -suffix) for a
 # pre-release of 1.7.2: fdf/_version.py in the repo still says 1.7.2, the
-# notes come from the 1.7.2 entry in changes.md, and the GitHub release must be
+# notes come from the 1.7.2 entry in CHANGELOG.md, and the GitHub release must be
 # marked as a pre-release. The builds get the full version stamped in, so the
 # app, its file names and the Windows version resource say 1.7.2-rc1.
 #
@@ -58,7 +58,7 @@ jobs:
             tag=$REF_NAME
           fi
           full=${tag#v}
-          if ! printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          if ! [[ $full =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             printf '::error::%s is not a version tag. Use v1.7.2, or v1.7.2-rc1 for a pre-release.\n' "$tag"
             exit 1
           fi
@@ -97,7 +97,7 @@ jobs:
           ref: ${{ steps.tag.outputs.tag }}
           fetch-depth: 0
 
-      - name: Version and changes.md match the tag
+      - name: Version and CHANGELOG.md match the tag
         env:
           BASE: ${{ steps.tag.outputs.base }}
         run: |
@@ -109,7 +109,7 @@ jobs:
             fail=1
           fi
           if [ -z "$(bash .github/scripts/release-notes.sh entry "$BASE")" ]; then
-            printf '::error::changes.md has no entry with a "* Version %s." line\n' "$BASE"
+            printf '::error::CHANGELOG.md has no "## [%s] - YYYY-MM-DD" entry, or it is empty\n' "$BASE"
             fail=1
           fi
           [ "$fail" = 0 ]
