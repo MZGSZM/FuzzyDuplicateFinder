@@ -46,10 +46,17 @@ jobs:
           choco install winfsp rclone -y --no-progress | Select-Object -Last 3
           rclone version | Select-Object -First 1
 
-      - name: Serve a folder over WebDAV and mount it twice
+      # One step: the runner kills every process a step started when the step
+      # ends, so the rclone server and mounts only live for this step.
+      - name: rclone mounts, fixed-disk and network mode
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'davroot'
           New-Item -ItemType Directory -Force $root | Out-Null
+          function Show-Server($title) {
+            "--- server side $title (hidden files too):"
+            Get-ChildItem -Force -Recurse $root | Where-Object { $_.Name -notmatch '^dup\d+\.bin$' } |
+              Select-Object -ExpandProperty FullName
+          }
           Start-Process rclone -ArgumentList @('serve', 'webdav', $root, '--addr', '127.0.0.1:8080') `
             -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'serve.log') -WindowStyle Hidden
           Start-Sleep -Seconds 3
@@ -59,30 +66,22 @@ jobs:
             '--vfs-cache-mode', 'writes', '--network-mode') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'mounty.log') -WindowStyle Hidden
           foreach ($drive in 'X:\', 'Y:\') {
             for ($i = 0; $i -lt 60 -and -not (Test-Path $drive); $i++) { Start-Sleep -Seconds 1 }
-            if (-not (Test-Path $drive)) {
-              Get-Content (Join-Path $env:RUNNER_TEMP 'mountx.log'), (Join-Path $env:RUNNER_TEMP 'mounty.log') -ErrorAction SilentlyContinue
-              throw "$drive did not mount"
-            }
+            if (-not (Test-Path $drive)) { throw "$drive did not mount" }
             "$drive mounted"
           }
           New-Item -ItemType Directory -Force X:\fixed, Y:\network | Out-Null
 
-      - name: Fixed-disk mount (rclone default)
-        run: |
-          python main.py diagnose X:\fixed --probe --out fixed.txt --no-open
+          "===== Fixed-disk mount (rclone default)"
+          python main.py diagnose X:\fixed --probe --out fixed.txt --no-open | Out-Null
           Get-Content fixed.txt
-          "--- server side after the probe (hidden files too):"
-          Get-ChildItem -Force -Recurse (Join-Path $env:RUNNER_TEMP 'davroot') | Select-Object -ExpandProperty FullName
+          Show-Server 'after the fixed-disk probe'
 
-      - name: Network-mode mount
-        run: |
-          python main.py diagnose Y:\network --probe --out network.txt --no-open
+          "===== Network-mode mount"
+          python main.py diagnose Y:\network --probe --out network.txt --no-open | Out-Null
           Get-Content network.txt
-          "--- server side after the probe (hidden files too):"
-          Get-ChildItem -Force -Recurse (Join-Path $env:RUNNER_TEMP 'davroot') | Select-Object -ExpandProperty FullName
+          Show-Server 'after the network-mode probe'
 
-      - name: Auto-prune on the fixed-disk mount, without and with the COM fix
-        run: |
+          "===== Auto-prune on the fixed-disk mount, without and with the COM fix"
           $script = @'
           import contextlib, faulthandler, os, sys
           faulthandler.enable()
@@ -91,7 +90,6 @@ jobs:
           from fdf import gui, trash
           mode, folder = sys.argv[1], sys.argv[2]
           if mode == "without":
-              trash.com_apartment = contextlib.nullcontext
               gui.com_apartment = contextlib.nullcontext
           os.makedirs(folder, exist_ok=True)
           files = []
@@ -100,6 +98,7 @@ jobs:
               with open(p, "wb") as f:
                   f.write(b"same" * 1000)
               files.append(p)
+          print("app verdict:", trash.TrashChecker().reason(folder))
           worker = gui.PruneWorker(files)
           result = []
           worker.prune_finished.connect(lambda t, f: result.append((t, f)))
@@ -117,25 +116,21 @@ jobs:
             python prune_probe.py $mode "X:\prune-$mode"
             "exit code ($mode): $LASTEXITCODE"
           }
-          "--- server side after the prunes:"
-          Get-ChildItem -Force -Recurse (Join-Path $env:RUNNER_TEMP 'davroot') | Where-Object { $_.FullName -notmatch 'prune-\w+\\dup' } |
-            Select-Object -ExpandProperty FullName
+          Show-Server 'after the prunes'
 
-      - name: In-folder index (SQLite) on the fixed-disk mount
-        run: |
+          "===== In-folder index (SQLite) on the fixed-disk mount"
           New-Item -ItemType Directory -Force X:\scan | Out-Null
           foreach ($n in 1..5) { Set-Content -Path "X:\scan\f$n.txt" -Value 'same text' }
           python main.py scan X:\scan --index-in-folder --exact-only -v
           "exit code: $LASTEXITCODE"
           Get-ChildItem -Force X:\scan | Select-Object -ExpandProperty Name
 
-      - name: rclone logs
-        if: always()
-        run: |
+          "===== rclone logs"
           foreach ($f in 'serve.log', 'mountx.log', 'mounty.log') {
             "--- $f"
             Get-Content (Join-Path $env:RUNNER_TEMP $f) -Tail 25 -ErrorAction SilentlyContinue
           }
+          exit 0
 
   icon:
     name: Taskbar icon facts from the built exe
