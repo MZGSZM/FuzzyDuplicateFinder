@@ -155,6 +155,10 @@ Every delete goes through your system's Trash or Recycle Bin, so it can be undon
 - Deleting one of those files always asks first, with Cancel as the default, EVEN IF YOU TURNED OFF "ASK BEFORE MOVING EACH FILE TO THE TRASH". That option skips a step you can undo; this one you cannot.
 - Auto-prune's confirmation says how many of its files will be deleted permanently, marks each in Show Details, and its summary counts them separately.
 
+**Windows: virtual drives.** Drives made by rclone, SSHFS-Win, Cryptomator and other WinFsp or Dokan tools usually look like ordinary local disks to Windows, so the drive type alone says nothing. The app also reads each drive's file system: anything other than NTFS, ReFS, FAT or exFAT counts as a virtual drive and gets the same warnings as a network drive ("No Recycle Bin (rclone virtual drive)"). Windows either deletes permanently on these, or keeps a hidden `$RECYCLE.BIN` folder on the remote that only shows up while the drive is mounted. Neither is a Recycle Bin you can count on. Mounting rclone with `--network-mode` makes Windows treat it as the network drive it is.
+
+To see exactly what Windows does on a drive, run the `diagnose` command (see Troubleshooting). Its `--probe` option deletes a small test file there the same way the app does and reports whether it reached the Recycle Bin.
+
 **Windows: files bigger than the Recycle Bin.** Each drive's Recycle Bin has a maximum size. A file bigger than that is deleted permanently, on any drive, and the app cannot reliably tell in advance. If you are clearing out large videos or disk images, check the limit first: right-click the Recycle Bin, choose **Properties**, pick the drive, and look at **Custom size**. Raise it if your files are bigger.
 
 **Linux: other drives keep their own trash.** A file deleted from any drive other than the one your home folder is on (a second disk, a USB drive, a network or WebDAV mount) does not go to your desktop's main Trash. It goes to a hidden `.Trash-1000` folder at the top of that drive (the number is your user ID; `id -u` shows it). Your file manager's Trash may or may not show those files, depending on the desktop. The space is not freed until that folder is emptied, and on a network mount the folder lives on the server. If a drive cannot hold a trash folder, the delete fails with an error and the file stays.
@@ -207,6 +211,21 @@ On Windows the EXE is a GUI program with no console, so the CLI only writes its 
 
 The app log is in the `logs` folder next to `indexes`. Scans whose index lives anywhere else log beside that index instead. **Help > Open Log Folder** opens the scan log folder for the current folders when they have one, otherwise the app log folder.
 
+### Troubleshooting
+
+If the app crashes or misbehaves, the logs folder (**Help > Open Log Folder**, or the `logs` folder next to `indexes`) has what you need for a bug report:
+
+- `fuzzy-duplicate-finder.log` starts every session with a line naming the version and system, so an empty log means the app never got that far. Errors the app did not expect are logged here with their full traceback, and a dialog says so instead of the app closing. Such a traceback can include a file path when the error message names one.
+- `crash.log` gets the state of every thread if the app dies outright (a crash inside Qt or a library, not a Python error). It is empty after a normal session. The next start renames a non-empty one to `crash-<date>-<time>.log` and keeps the five newest. On Windows it can occasionally hold an error Windows recovered from on its own, so it matters most when the app actually closed.
+
+To see how Windows treats a folder (drive type, file system, Recycle Bin settings, and the app's own verdict), run:
+
+```
+FuzzyDuplicateFinder diagnose "X:\path\to\folder" --probe
+```
+
+`--probe` creates a small `fdf-recycle-probe-*.txt` file in each folder and deletes it the way the app does, then reports whether it reached the Recycle Bin. If it did, you will find it there; it is safe to delete. Leave `--probe` off if you do not want anything written. The Windows build has no console, so the report is saved in the logs folder as `diagnose-<date>-<time>.txt` and opens when done.
+
 ## How scoring works
 
 Similar files are only ever compared within their own kind: images with images, videos with videos, and so on. For each candidate pair:
@@ -253,17 +272,27 @@ To build locally: `pyinstaller --noconfirm FuzzyDuplicateFinder.spec`. On Linux,
 
 Releases are built by GitHub Actions from a tag you create first. Nothing builds on a push or a tag push.
 
-1. Bump `VERSION` in `fdf/_version.py` and add an entry to `changes.md`, then commit. (The workflow stamps the tag's version into the build anyway, but this keeps source runs honest and the changelog entry becomes the release summary.)
+1. Bump `VERSION` in `fdf/_version.py` and add an entry to `changes.md` with a `* Version 1.7.2.` line in it, then commit. The workflow checks both against the tag, and that entry becomes the release summary.
 2. On GitHub, go to **Releases** and click **Draft a new release**.
 3. Under **Choose a tag**, type the new tag, like `v1.7.0`, and pick **Create new tag on publish**.
 4. Write a title and any notes you want, then **Publish release**.
 5. Go to **Actions** and click **Build and release** in the list on the left.
-6. Click **Run workflow**, pick the tag you just made under **Use workflow from** (switch to the Tags tab in that menu), and click **Run workflow**.
+6. Click **Run workflow**, pick the tag you just made under **Use workflow from** (switch to the Tags tab in that menu) or type it in the **Release tag** box, and click **Run workflow**.
 7. Wait for it to finish. It runs the full test suite, builds the Linux AppImage, Windows EXE and macOS zip from that tag, and attaches them plus `SHA256SUMS.txt` to the release.
 
 It also adds a generated "Changes since" section to the release notes: your `changes.md` entry, the commits since the previous tag grouped into Added, Changed, Fixed and Removed, merged pull requests, and the list of files touched. Your own notes above it are kept. Running the workflow again on the same tag replaces the files and the generated section; it does not duplicate them.
 
-If you run it on a branch instead of a tag, or on a tag with no release yet, it stops right away and says which.
+If you run it on a branch with no tag given, on a tag with no release yet, or on a tag that does not match `fdf/_version.py` and `changes.md`, it stops right away and says which.
+
+### Pre-releases for testing
+
+To test a build before releasing it, tag a release candidate: `v1.7.2-rc1` (any `-suffix` works, like `-rc2` or `-beta.1`), and tick **Set as a pre-release** when publishing it. Then run the workflow the same way.
+
+- `fdf/_version.py` and `changes.md` keep saying 1.7.2. The builds get the full version stamped in, so the app's About box, the file names and the Windows version resource say 1.7.2-rc1.
+- The notes start with a line saying it is a pre-release, and take their summary from the 1.7.2 entry in `changes.md` as it stands. Keep editing that one entry as fixes land rather than adding one per candidate, and update its date when the final release goes out.
+- The first candidate's notes compare against the last release, and each later candidate against the one before it. The final `v1.7.2` (without the pre-release box) compares against the last final release and skips the candidates, so its notes cover everything in 1.7.2.
+- The pre-release box has to match the tag: the workflow stops if a `-rc` tag's release is not marked as a pre-release, or a final tag's release is.
+- GitHub's "latest release" link skips pre-releases, so the download links in this README keep pointing at the last final release.
 
 ## Project layout
 
@@ -281,7 +310,9 @@ FuzzyDuplicateFinder/
 │   ├── cli.py                    command line mode
 │   ├── export.py                 CSV and JSON
 │   ├── paths.py                  per-user data, cache and index locations, index location modes
-│   ├── logs.py                   app log, and scan logs beside indexes outside app data
+│   ├── logs.py                   app log, crash.log, scan logs beside indexes outside app data
+│   ├── trash.py                  which folders have no usable Recycle Bin (Windows)
+│   ├── winfacts.py               taskbar app ID and window icon facts for the log (Windows)
 │   ├── gui.py                    main window
 │   ├── preview.py                background preview loading
 │   ├── dialogs.py                options and issues dialogs

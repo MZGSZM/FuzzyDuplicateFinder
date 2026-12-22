@@ -13,6 +13,7 @@ import time
 from PyQt6.QtCore import (
     QAbstractListModel,
     QModelIndex,
+    QObject,
     QRectF,
     QSize,
     Qt,
@@ -82,7 +83,7 @@ from .paths import (
 from .preview import PreviewSignals, PreviewTask
 from .settings import AppSettings
 from .theme import THEMES, ThemeManager
-from .trash import TrashChecker, short_reason, where_phrase
+from .trash import TrashChecker, com_apartment, short_reason, where_phrase
 from .watchdog import ResourceWatchdog, format_bytes, lower_priority
 
 try:
@@ -252,17 +253,27 @@ class PruneWorker(QThread):
     def run(self):
         trashed, failed = [], []
         total = len(self.files_to_trash)
-        for i, path in enumerate(self.files_to_trash):
-            if self._stop:
-                break
-            try:
-                if os.path.lexists(path):
-                    send2trash(path)
-                trashed.append(path)
-            except Exception as exc:
-                failed.append((path, str(exc)))
-            self.progress_value.emit(i + 1, total)
-        self.prune_finished.emit(trashed, failed)
+        try:
+            with com_apartment():
+                for i, path in enumerate(self.files_to_trash):
+                    if self._stop:
+                        break
+                    try:
+                        if os.path.lexists(path):
+                            send2trash(path)
+                        trashed.append(path)
+                    except Exception as exc:
+                        failed.append((path, str(exc)))
+                    self.progress_value.emit(i + 1, total)
+        except BaseException:
+            # Anything else still reports back, or the progress dialog would
+            # wait forever for a result that never comes.
+            log.exception("Auto-prune stopped unexpectedly")
+            done = set(trashed) | {p for p, _e in failed}
+            failed += [(p, "not attempted: auto-prune stopped unexpectedly")
+                       for p in self.files_to_trash if p not in done]
+        finally:
+            self.prune_finished.emit(trashed, failed)
 
 
 # -----------------------------------------------------------------------------
@@ -1863,9 +1874,50 @@ class DuplicateFinderApp(QMainWindow):
         return f"Index folder:<br>{html.escape(index_dir())}"
 
 
+class _ErrorRelay(QObject):
+    """Shows the "something went wrong" dialog on the GUI thread, whichever
+    thread raised. At most one dialog at a time."""
+
+    raised = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._showing = False
+        self.raised.connect(self._show)
+
+    def _show(self, summary):
+        if self._showing:
+            return
+        self._showing = True
+        try:
+            QMessageBox.critical(
+                None, APP_NAME,
+                "Something went wrong, and the app may not be in a reliable state.\n\n"
+                f"{summary}\n\nThe details are in the app log (Help > Open Log Folder). "
+                "Saving your work and restarting the app is the safe choice.",
+            )
+        finally:
+            self._showing = False
+
+
+def _log_window_icons(window):
+    """Which icons Windows can get from the main window, once it is up. With
+    the app ID and the EXE facts from startup, this is what to compare
+    between a run that shows the taskbar icon and one that does not."""
+    from .winfacts import window_icons
+    facts = window_icons(int(window.winId()))
+    if facts is not None:
+        logging.getLogger("fdf.startup").info("Window icons: %s", facts)
+
+
 def main(argv=None):
+    from .logs import install_qt_message_handler, on_uncaught_exception
     argv = sys.argv if argv is None else argv
     app = QApplication(argv)
+    install_qt_message_handler()
+    relay = _ErrorRelay(app)
+    on_uncaught_exception(lambda exc_type, exc: relay.raised.emit(
+        f"{exc_type.__name__}: {exc}"[:500]))
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(VERSION)
     app.setOrganizationName("FuzzyDuplicateFinder")
@@ -1877,4 +1929,5 @@ def main(argv=None):
 
     window = DuplicateFinderApp(theme)
     window.show()
+    QTimer.singleShot(1500, lambda: _log_window_icons(window))
     return app.exec()

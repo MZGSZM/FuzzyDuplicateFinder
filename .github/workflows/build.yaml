@@ -1,22 +1,35 @@
 name: Build and release
 
 # Release flow:
-#   1. Releases > Draft a new release > create a new tag (e.g. v1.7.0) > Publish.
-#   2. Actions > Build and release > Run workflow > pick that tag under
-#      "Use workflow from" > Run workflow.
+#   1. Bump VERSION in fdf/_version.py and add the changes.md entry (with its
+#      "* Version X.Y.Z." line), then push.
+#   2. Releases > Draft a new release > create a new tag (e.g. v1.7.2) > Publish.
+#   3. Actions > Build and release > Run workflow > pick that tag under
+#      "Use workflow from" (or type it in the box) > Run workflow.
 # The workflow tests the tag, builds Linux/Windows/macOS from it and attaches
 # the files and a changelog to that existing release. Rerunning on the same
 # tag replaces the files and the generated changelog block.
 #
+# Tags: v1.7.2 (or 1.7.2) for a release. v1.7.2-rc1 (any -suffix) for a
+# pre-release of 1.7.2: fdf/_version.py in the repo still says 1.7.2, the
+# notes come from the 1.7.2 entry in changes.md, and the GitHub release must be
+# marked as a pre-release. The builds get the full version stamped in, so the
+# app, its file names and the Windows version resource say 1.7.2-rc1.
+#
 # Deliberately no push/tag triggers: releases only happen when run by hand.
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v1.7.2 or v1.7.2-rc1 (leave empty if you picked the tag under "Use workflow from")
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -24,28 +37,89 @@ jobs:
     name: Check tag and release
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      base: ${{ steps.tag.outputs.base }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
-      - id: check
+      - name: Work out the tag
+        id: tag
         env:
-          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
-          TAG: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "$REF_TYPE" != "tag" ]; then
-            printf '::error::This run is on the branch "%s", not a tag. Create the release and tag on the Releases page, then pick the tag under "Use workflow from".\n' "$TAG"
+          tag=$INPUT_TAG
+          if [ -z "$tag" ]; then
+            if [ "$REF_TYPE" != "tag" ]; then
+              printf '::error::This run is on the branch "%s", not a tag. Create the release and tag on the Releases page, then pick the tag under "Use workflow from" (or type it in the box).\n' "$REF_NAME"
+              exit 1
+            fi
+            tag=$REF_NAME
+          fi
+          full=${tag#v}
+          if ! printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            printf '::error::%s is not a version tag. Use v1.7.2, or v1.7.2-rc1 for a pre-release.\n' "$tag"
             exit 1
           fi
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          base=${full%%-*}
+          prerelease=false
+          [ "$full" = "$base" ] || prerelease=true
+          printf 'tag %s: version %s, base %s, pre-release %s\n' "$tag" "$full" "$base" "$prerelease"
+          {
+            printf 'tag=%s\n' "$tag"
+            printf 'version=%s\n' "$full"
+            printf 'base=%s\n' "$base"
+            printf 'prerelease=%s\n' "$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Release exists and its pre-release flag matches the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+        run: |
+          if ! marked=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease); then
             printf '::error::No release exists for tag %s. Create it on the Releases page first, then run this again.\n' "$TAG"
             exit 1
           fi
-          printf 'version=%s\n' "${TAG#v}" >> "$GITHUB_OUTPUT"
+          if [ "$PRERELEASE" = true ] && [ "$marked" != true ]; then
+            printf "::error::%s is a pre-release tag, but the GitHub release is not marked as a pre-release. Tick 'Set as a pre-release' and run this again.\n" "$TAG"
+            exit 1
+          fi
+          if [ "$PRERELEASE" = false ] && [ "$marked" = true ]; then
+            printf '::error::%s is a final release tag, but the GitHub release is marked as a pre-release. Untick it and run this again.\n' "$TAG"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Version and changes.md match the tag
+        env:
+          BASE: ${{ steps.tag.outputs.base }}
+        run: |
+          repo_v=$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' fdf/_version.py)
+          printf 'expecting %s: fdf/_version.py says %s\n' "$BASE" "$repo_v"
+          fail=0
+          if [ "$repo_v" != "$BASE" ]; then
+            printf '::error::fdf/_version.py says %s, the tag says %s\n' "$repo_v" "$BASE"
+            fail=1
+          fi
+          if [ -z "$(bash .github/scripts/release-notes.sh entry "$BASE")" ]; then
+            printf '::error::changes.md has no entry with a "* Version %s." line\n' "$BASE"
+            fail=1
+          fi
+          [ "$fail" = 0 ]
 
   checks:
     name: Tests
     needs: preflight
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.tag }}
 
   build:
     name: Build (${{ matrix.name }})
@@ -68,6 +142,8 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.tag }}
 
       - uses: actions/setup-python@v7
         with:
@@ -88,6 +164,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
+      # The full version, so a pre-release build says 1.7.2-rc1 everywhere.
       - name: Stamp version
         shell: bash
         run: |
@@ -147,10 +224,13 @@ jobs:
     name: Attach to release
     needs: [preflight, build]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
     steps:
       # Full history and tags, for the changelog since the previous tag.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.preflight.outputs.tag }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@v8
@@ -166,15 +246,15 @@ jobs:
       - name: Upload files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/* --clobber
+        run: gh release upload "$TAG" out/* --clobber
 
       - name: Release notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          bash .github/scripts/release-notes.sh generate "$GITHUB_REF_NAME" "$repo_url" > notes.md
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > existing.md
+          bash .github/scripts/release-notes.sh generate "$TAG" "$repo_url" > notes.md
+          gh release view "$TAG" --json body --jq .body > existing.md
           bash .github/scripts/release-notes.sh merge existing.md notes.md > body.md
-          gh release edit "$GITHUB_REF_NAME" --notes-file body.md
+          gh release edit "$TAG" --notes-file body.md
           cat body.md >> "$GITHUB_STEP_SUMMARY"

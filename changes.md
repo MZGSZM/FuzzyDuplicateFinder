@@ -1,3 +1,21 @@
+2026.12.16 - Bug fixes / Build and release automation
+
+* Version 1.7.2.
+* Crashes now leave something behind. Until now a crash in the Windows build wrote nothing anywhere: it has no console, the log only held what the app chose to log, and PyQt6 aborts the whole process on an exception in a slot without logging it.
+  * `crash.log` in the logs folder gets the Python stack of every thread when the app dies outright (Python's `faulthandler`). A non-empty one is renamed `crash-<date>-<time>.log` on the next start; the five newest are kept.
+  * Uncaught Python exceptions, in the GUI thread, slots or worker threads, are logged with their traceback, and a dialog says something went wrong instead of the app closing.
+  * Qt's own warnings and errors go to the app log.
+  * Every session starts with a log line naming the version, the system, and on Windows the taskbar app ID, the EXE's icon count and its Mark of the Web. About a second after the window opens, a second line records which icons Windows can get from the window. Comparing these between a run that shows the taskbar icon and one that does not is the next step on that bug.
+* Auto-prune on Windows now runs its deletes inside a COM apartment. The Windows build deletes through `SHFileOperationW`, which Microsoft documents as needing COM initialized on the calling thread. Qt does that for the GUI thread only, so single deletes had it and auto-prune, which runs on a worker thread, did not. Suspected cause of a crash after pruning on a WebDAV drive mounted with rclone; not yet confirmed.
+* The auto-prune worker always reports back: an unexpected error now ends the prune with the remaining files listed as not attempted, instead of leaving the progress dialog waiting forever.
+* Virtual drives are detected. rclone (and SSHFS-Win, Cryptomator and other WinFsp or Dokan drives) mounts as a fixed local disk by default, so the drive-type check passed it as having a Recycle Bin. The app now also reads the drive's file system, and anything other than NTFS, ReFS, FAT, exFAT or CSVFS is treated as having no Recycle Bin, with the reason "rclone virtual drive" (the file system's own name).
+* New `diagnose` command: `FuzzyDuplicateFinder diagnose FOLDER... [--probe]` writes a report of the drive type, file system, Recycle Bin settings and the app's verdict for each folder, saved in the logs folder and opened when done. `--probe` deletes a small test file there the way the app does and reports whether it reached the Recycle Bin.
+* Release workflow takes pre-release tags like `v1.7.2-rc1` (any `-suffix`), the same way as partydrop's: it checks the GitHub release's pre-release box matches the tag, that `fdf/_version.py` and a `changes.md` entry say the base version, stamps the full version into the builds, starts the notes with a pre-release line, and compares a final release against the last final release (skipping its candidates) and a candidate against the tag right before it. The tag can be picked under "Use workflow from" or typed in a new box; the tests now run on that tag either way.
+* README: Troubleshooting section (logs, crash.log, diagnose), virtual drives under Deleting, and pre-releases under Making a release. maintenance.md: crash capture and COM apartments added to the things that must not change, the test-release tag updated for the new checks, and which send2trash backend the Windows build uses.
+* Tests for crash capture, the prune worker, virtual drive detection, diagnose, and the release notes for candidates and final releases.
+
+Reasons for changes: a crash after an auto-prune on an rclone WebDAV drive left no log anywhere, that drive was not recognized as having no Recycle Bin, and testing fixes before release needs pre-release builds.
+
 2026.11.29 - Bug fixes / Safety
 
 * Version 1.7.1.

@@ -4,6 +4,16 @@
 #   release-notes.sh generate TAG [REPO_URL]    print notes for TAG
 #   release-notes.sh merge EXISTING NOTES       print EXISTING with its old
 #                                               generated block replaced by NOTES
+#   release-notes.sh entry VERSION [REF]        print the changes.md entry for
+#                                               VERSION (at REF, default HEAD)
+#   release-notes.sh previous TAG               print the tag the notes compare
+#                                               against, if any
+#
+# Tags are vX.Y.Z (or X.Y.Z) for a release and vX.Y.Z-rc1 (any -suffix) for a
+# pre-release of X.Y.Z. A pre-release takes its summary from the X.Y.Z entry in
+# changes.md and gets a line saying it is a pre-release. A final release
+# compares against the previous final release, skipping its candidates; a
+# pre-release compares against whatever tag came right before it.
 #
 # The generated block sits between two HTML comment markers, so rerunning the
 # release workflow on the same tag replaces it instead of stacking copies, and
@@ -56,20 +66,60 @@ is_noise() {
     return 1
 }
 
-# First entry of changes.md at TAG: from the first "YYYY.MM.DD" heading up to
-# the next one.
+# Split a tag into its full version, base version and pre-release flag:
+# "v1.7.2-rc1" -> "1.7.2-rc1 1.7.2 true". Fails on anything else.
+parse_tag() {
+    local full="${1#v}" base
+    printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
+        die "$1 is not a version tag: use v1.7.2, or v1.7.2-rc1 for a pre-release"
+    base=${full%%-*}
+    if [ "$full" = "$base" ]; then
+        printf '%s %s false\n' "$full" "$base"
+    else
+        printf '%s %s true\n' "$full" "$base"
+    fi
+}
+
+# The changes.md entry (at REF) whose bullets include "* Version VERSION.":
+# from its "YYYY.MM.DD" heading up to the next heading. Empty if there is none.
 changes_entry() {
-    git show "$1:changes.md" 2>/dev/null | awk '
-        /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]/ { n++ }
-        n == 1 { print }
-        n > 1 { exit }
+    local version="$1" ref="${2:-HEAD}"
+    git show "$ref:changes.md" 2>/dev/null | awk -v ver="$version" '
+        function flush() {
+            if (found) { printf "%s", buf; done = 1 }
+            buf = ""; found = 0
+        }
+        /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]/ { flush(); if (done) exit }
+        {
+            buf = buf $0 "\n"
+            line = $0
+            sub(/[ \t\r]+$/, "", line)
+            if (line == "* Version " ver "." || line == "* Version " ver) found = 1
+        }
+        END { if (!done) flush() }
     ' || true
+}
+
+# The tag to compare against, by version order. versionsort.suffix puts
+# v1.7.2-rc1 before v1.7.2. Final releases skip pre-release tags.
+previous_tag() {
+    local tag="$1" final=1 parsed prerelease
+    parsed=$(parse_tag "$tag")
+    read -r _ _ prerelease <<<"$parsed"
+    [ "$prerelease" = true ] && final=0
+    git -c versionsort.suffix=- tag --sort=-v:refname | awk -v t="$tag" -v final="$final" '
+        seen && !(final && index($0, "-")) { print; exit }
+        $0 == t { seen = 1 }
+    '
 }
 
 generate() {
     local tag="$1" repo_url="${2:-}" prev range section subject hash line
+    local parsed full base prerelease
     git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "no such tag: $tag"
-    prev=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)
+    parsed=$(parse_tag "$tag")
+    read -r full base prerelease <<<"$parsed"
+    prev=$(previous_tag "$tag")
     if [ -n "$prev" ]; then
         range="$prev..$tag"
     else
@@ -77,6 +127,10 @@ generate() {
     fi
 
     printf '%s\n' "$START_MARK"
+    if [ "$prerelease" = true ]; then
+        printf '**Pre-release** of Fuzzy Duplicate Finder %s, for testing. The notes below are for %s as it stands right now.\n\n' \
+            "$base" "$base"
+    fi
     if [ -n "$prev" ]; then
         printf '## Changes since %s\n\n' "$prev"
     else
@@ -84,7 +138,7 @@ generate() {
     fi
 
     local entry
-    entry=$(changes_entry "$tag")
+    entry=$(changes_entry "$base" "$tag")
     if [ -n "$entry" ]; then
         printf '### Summary\n\n%s\n\n' "$entry"
     fi
@@ -186,8 +240,16 @@ main() {
             [ "$#" -eq 3 ] || die "usage: $0 merge EXISTING NOTES"
             merge "$2" "$3"
             ;;
+        entry)
+            [ "$#" -ge 2 ] || die "usage: $0 entry VERSION [REF]"
+            changes_entry "$2" "${3:-HEAD}"
+            ;;
+        previous)
+            [ "$#" -eq 2 ] || die "usage: $0 previous TAG"
+            previous_tag "$2"
+            ;;
         *)
-            die "usage: $0 generate TAG [REPO_URL] | merge EXISTING NOTES"
+            die "usage: $0 generate TAG [REPO_URL] | merge EXISTING NOTES | entry VERSION [REF] | previous TAG"
             ;;
     esac
 }

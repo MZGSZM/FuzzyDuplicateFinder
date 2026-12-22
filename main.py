@@ -10,8 +10,14 @@ import sys
 
 
 def _setup_logging():
-    from fdf.logs import setup_app_log
+    """App log, crash capture and a startup line, before anything else can
+    fail. Without these a crash in the Windows build left nothing anywhere:
+    it has no console, and PyQt aborts on an exception in a slot."""
+    from fdf import VERSION
+    from fdf.logs import install_crash_handlers, log_startup, setup_app_log
     setup_app_log()
+    install_crash_handlers()
+    log_startup(VERSION)
 
 
 def _set_windows_app_id():
@@ -24,11 +30,12 @@ def _set_windows_app_id():
     if sys.platform != "win32":
         return
     from fdf import WINDOWS_APP_USER_MODEL_ID
-    try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_USER_MODEL_ID)
-    except (AttributeError, OSError):
-        logging.getLogger(__name__).warning("Could not set the taskbar app ID", exc_info=True)
+    from fdf.winfacts import set_process_app_id, startup_facts
+    log = logging.getLogger("fdf.startup")
+    hr = set_process_app_id(WINDOWS_APP_USER_MODEL_ID)
+    if hr:
+        log.warning("Could not set the taskbar app ID: HRESULT 0x%08X", hr)
+    log.info("Windows: %s", startup_facts())
 
 
 def main():

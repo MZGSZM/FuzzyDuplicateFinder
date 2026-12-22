@@ -13,6 +13,7 @@ DRIVES = {
     "C:\\Mounts\\Big\\": trash.DRIVE_FIXED,
 }
 GUIDS = {"C:\\": "{c}", "D:\\": "{d}", "C:\\Mounts\\Big\\": "{big}"}
+FILE_SYSTEMS = {"X:\\": "rclone", "F:\\": "exFAT", "S:\\": "FUSE-SSHFS"}
 
 
 @pytest.fixture
@@ -34,6 +35,7 @@ def windows(monkeypatch):
     monkeypatch.setattr(trash, "_volume_path", volume_path)
     monkeypatch.setattr(trash, "_drive_type", lambda v: DRIVES.get(v, trash.DRIVE_FIXED))
     monkeypatch.setattr(trash, "_volume_guid", lambda v: GUIDS.get(v))
+    monkeypatch.setattr(trash, "_file_system", lambda v: FILE_SYSTEMS.get(v, "NTFS"))
     monkeypatch.setattr(trash, "_nuke_on_delete", lambda g: g in state["nuke"])
     monkeypatch.setattr(trash, "_policy_no_recycle", policy)
     return calls, state
@@ -49,6 +51,9 @@ def windows(monkeypatch):
     ("\\\\host@SSL\\DavWWWRoot\\photos", trash.NETWORK),
     ("\\\\?\\UNC\\nas\\share", trash.NETWORK),
     ("\\\\?\\C:\\Photos", None),
+    ("X:\\copyparty\\photos", "rclone virtual drive"),
+    ("S:\\home", "FUSE-SSHFS virtual drive"),
+    ("F:\\Backup", None),
 ])
 def test_reasons(windows, folder, expected):
     assert trash.TrashChecker().reason(folder) == expected
@@ -121,3 +126,20 @@ def test_wording():
         "on a drive with the Recycle Bin turned off"
     assert trash.where_phrase({trash.NETWORK, trash.REMOVABLE}) == \
         "on drives without a Recycle Bin"
+
+
+def test_file_system_failure_counts_as_native(windows, monkeypatch):
+    def broken(_volume):
+        raise OSError("no answer")
+
+    monkeypatch.setattr(trash, "_file_system", broken)
+    assert trash.TrashChecker().reason("X:\\copyparty") is None
+    # The other checks still run.
+    assert trash.TrashChecker().reason("Z:\\dav") == trash.NETWORK
+
+
+def test_virtual_drive_wording():
+    reason = trash.virtual_reason("rclone")
+    assert trash.short_reason(reason) == "rclone virtual drive"
+    assert trash.where_phrase({reason}) == "on a virtual drive"
+    assert trash.where_phrase({reason, trash.virtual_reason("Dokan")}) == "on a virtual drive"
