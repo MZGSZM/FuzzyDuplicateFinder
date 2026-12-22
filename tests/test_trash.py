@@ -13,7 +13,9 @@ DRIVES = {
     "C:\\Mounts\\Big\\": trash.DRIVE_FIXED,
 }
 GUIDS = {"C:\\": "{c}", "D:\\": "{d}", "C:\\Mounts\\Big\\": "{big}"}
-FILE_SYSTEMS = {"X:\\": "rclone", "F:\\": "exFAT", "S:\\": "FUSE-SSHFS"}
+FILE_SYSTEMS = {"X:\\": "FUSE-rclone", "F:\\": "exFAT", "S:\\": "FUSE-SSHFS",
+                "W:\\": "FUSE-rclone"}
+NO_BIN_REPORTED = {"Q:\\"}
 
 
 @pytest.fixture
@@ -25,6 +27,9 @@ def windows(monkeypatch):
         calls["volume"] += 1
         if path.lower().startswith("c:\\mounts\\big"):
             return "C:\\Mounts\\Big\\"
+        if path.lower().startswith("w:\\"):
+            # What WinFsp really answered on CI: the folder, not the drive.
+            return path.rstrip("\\") + "\\"
         return path[:3]
 
     def policy():
@@ -35,7 +40,15 @@ def windows(monkeypatch):
     monkeypatch.setattr(trash, "_volume_path", volume_path)
     monkeypatch.setattr(trash, "_drive_type", lambda v: DRIVES.get(v, trash.DRIVE_FIXED))
     monkeypatch.setattr(trash, "_volume_guid", lambda v: GUIDS.get(v))
-    monkeypatch.setattr(trash, "_file_system", lambda v: FILE_SYSTEMS.get(v, "NTFS"))
+    def file_system(volume):
+        # Drive roots and the NTFS mount point answer; WinFsp folders do not.
+        if len(volume) == 3 or "Mounts" in volume:
+            return FILE_SYSTEMS.get(volume, "NTFS")
+        return None
+
+    monkeypatch.setattr(trash, "_file_system", file_system)
+    monkeypatch.setattr(trash, "_query_recycle_bin",
+                        lambda v: "HRESULT 0x800703ED" if v in NO_BIN_REPORTED else (0, 0))
     monkeypatch.setattr(trash, "_nuke_on_delete", lambda g: g in state["nuke"])
     monkeypatch.setattr(trash, "_policy_no_recycle", policy)
     return calls, state
@@ -51,7 +64,9 @@ def windows(monkeypatch):
     ("\\\\host@SSL\\DavWWWRoot\\photos", trash.NETWORK),
     ("\\\\?\\UNC\\nas\\share", trash.NETWORK),
     ("\\\\?\\C:\\Photos", None),
-    ("X:\\copyparty\\photos", "rclone virtual drive"),
+    ("X:\\copyparty\\photos", "FUSE-rclone virtual drive"),
+    ("W:\\fixed", "FUSE-rclone virtual drive"),
+    ("Q:\\stuff", trash.REPORTED),
     ("S:\\home", "FUSE-SSHFS virtual drive"),
     ("F:\\Backup", None),
 ])
@@ -143,3 +158,16 @@ def test_virtual_drive_wording():
     assert trash.short_reason(reason) == "rclone virtual drive"
     assert trash.where_phrase({reason}) == "on a virtual drive"
     assert trash.where_phrase({reason, trash.virtual_reason("Dokan")}) == "on a virtual drive"
+
+
+@pytest.mark.skipif(not trash.is_windows(), reason="real Windows calls")
+def test_real_windows_local_folder_has_a_bin(tmp_path):
+    """On a real Windows machine, a temp folder on a local NTFS drive must
+    count as having a Recycle Bin, with every call answering."""
+    facts = trash.volume_facts(str(tmp_path))
+    assert facts["drive type"] == "fixed"
+    assert facts["file system"] == "NTFS"
+    assert isinstance(facts["SHQueryRecycleBin (items, bytes)"], tuple)
+    assert trash.TrashChecker().reason(str(tmp_path)) is None
+    with trash.com_apartment() as started:
+        assert started is True

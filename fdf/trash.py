@@ -27,6 +27,7 @@ NETWORK = "network drive"
 REMOVABLE = "removable drive"
 TURNED_OFF = "Recycle Bin turned off for this drive"
 POLICY = "Recycle Bin turned off by policy"
+REPORTED = "Windows reports no Recycle Bin for this drive"
 VIRTUAL_SUFFIX = "virtual drive"
 
 # File systems Windows itself provides, where the Recycle Bin works on a fixed
@@ -216,11 +217,36 @@ class TrashChecker:
     def _check(self, folder):
         if _is_unc(folder):
             return NETWORK
-        volume = _volume_path(folder) or ntpath.splitdrive(folder)[0] + "\\"
+        volume = self._volume_of(folder)
         vkey = ntpath.normcase(volume)
         if vkey not in self._by_volume:
             self._by_volume[vkey] = self._check_volume(volume)
         return self._by_volume[vkey]
+
+    @staticmethod
+    def _volume_of(folder):
+        """
+        The volume root to ask about. GetVolumePathNameW is right for local
+        drives and NTFS mount points, but on a WinFsp drive (rclone) it can
+        answer with the folder itself ("X:\\fixed\\"), where neither the file
+        system nor the Recycle Bin can be looked up. Then the drive root is
+        the volume.
+        """
+        root = ntpath.splitdrive(folder)[0] + "\\"
+        try:
+            volume = _volume_path(folder)
+        except Exception:
+            volume = None
+        if not volume:
+            return root
+        if ntpath.normcase(volume) != ntpath.normcase(root) and root != "\\":
+            try:
+                usable = bool(_file_system(volume))
+            except Exception:
+                usable = False
+            if not usable:
+                return root
+        return volume
 
     def _check_volume(self, volume):
         if _is_unc(volume):
@@ -244,6 +270,15 @@ class TrashChecker:
         guid = _volume_guid(volume)
         if guid and _nuke_on_delete(guid):
             return TURNED_OFF
+        # Last, ask the shell itself. On rclone drives SHQueryRecycleBinW fails
+        # (unrecognized volume) and deletes there are permanent; on a normal
+        # drive it succeeds even before any file has been recycled.
+        try:
+            answer = _query_recycle_bin(volume)
+        except Exception:
+            answer = None
+        if isinstance(answer, str):
+            return REPORTED
         return None
 
     def file_reason(self, path):
@@ -274,10 +309,12 @@ class TrashChecker:
 
 
 _SHORT = {NETWORK: "network drive", REMOVABLE: "removable drive",
-          TURNED_OFF: "turned off for this drive", POLICY: "turned off by policy"}
+          TURNED_OFF: "turned off for this drive", POLICY: "turned off by policy",
+          REPORTED: "Windows reports none for this drive"}
 _WHERE = {NETWORK: "on a network drive", REMOVABLE: "on a removable drive",
           TURNED_OFF: "on a drive with the Recycle Bin turned off",
-          POLICY: "on a drive with the Recycle Bin turned off"}
+          POLICY: "on a drive with the Recycle Bin turned off",
+          REPORTED: "on a drive without a Recycle Bin"}
 
 
 def short_reason(reason):

@@ -150,7 +150,11 @@ jobs:
           pyinstaller --noconfirm FuzzyDuplicateFinder.spec | Select-Object -Last 3
           Get-ChildItem dist | Select-Object Name, Length
 
+      # Started with CreateProcess, not Start-Process: the shell shows the
+      # "Open File - Security Warning" prompt for a file with a Mark of the Web
+      # and waits for a click, which hung the first run of this job.
       - name: Start from Downloads (Mark of the Web) and from Local AppData
+        timeout-minutes: 5
         run: |
           $exe = Get-ChildItem dist -Filter *.exe | Select-Object -First 1
           $downloads = Join-Path $env:USERPROFILE 'Downloads'
@@ -167,7 +171,10 @@ jobs:
           "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)"
           foreach ($run in @(@('downloads', $a), @('localappdata', $b))) {
             $name, $path = $run
-            $p = Start-Process $path -PassThru
+            $info = New-Object System.Diagnostics.ProcessStartInfo $path
+            $info.UseShellExecute = $false
+            $p = [System.Diagnostics.Process]::Start($info)
+            "started $name, pid $($p.Id)"
             Start-Sleep -Seconds 20
             try {
               $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
